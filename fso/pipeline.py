@@ -1,0 +1,48 @@
+"""Orchestration: ingest everything, then refresh predictions only if something changed."""
+import logging
+from datetime import date
+
+from sqlalchemy import text
+
+from fso import model
+from fso.db import tx
+from fso.ingest import ams, bls, eia, weather
+from fso.ingest.base import run_source
+
+log = logging.getLogger("fso.pipeline")
+
+SOURCES = {
+    "bls_ap": bls.ingest_prices,
+    "bls_cpi": bls.ingest_cpi,
+    "ams": ams.ingest,
+    "open_meteo": weather.ingest,
+    "eia": eia.ingest,
+}
+
+
+def ingest_all(only: list[str] | None = None) -> int:
+    return sum(run_source(name, fn) for name, fn in SOURCES.items() if not only or name in only)
+
+
+def _has_prediction_for(day: date) -> bool:
+    with tx() as conn:
+        return bool(conn.execute(text("SELECT 1 FROM prediction WHERE target_date = :d LIMIT 1"), {"d": day}).first())
+
+
+def daily(force_retrain: bool = False) -> dict:
+    """The job the scheduler runs. Retrains when asked or when no model exists yet."""
+    changed = ingest_all()
+    retrained = None
+    if force_retrain or model.latest_model() is None:
+        try:
+            retrained = model.train()
+        except RuntimeError as e:  # no data yet (e.g. no API keys): keep the worker alive
+            log.warning("training skipped: %s", e)
+            return {"rows_changed": changed, "retrained_model_run": None, "predictions_written": 0}
+    today = date.today()
+    n = 0
+    if changed or retrained or not _has_prediction_for(today):
+        n = model.predict(today)
+    result = {"rows_changed": changed, "retrained_model_run": retrained, "predictions_written": n}
+    log.info("daily run: %s", result)
+    return result

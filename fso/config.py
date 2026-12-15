@@ -1,0 +1,27 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """All settings come from env vars (or .env). Only DATABASE_URL is required."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql+psycopg://fso:fso@localhost:5432/fso"
+
+    # Free keys. Each source is skipped (not failed) when its key is missing.
+    bls_api_key: str | None = None        # https://data.bls.gov/registrationEngine/
+    ams_api_key: str | None = None        # MyMarketNews profile -> API key
+    eia_api_key: str | None = None        # https://www.eia.gov/opendata/register.php
+
+    bls_url: str = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
+    ams_url: str = "https://marsapi.ams.usda.gov/services/v1.2/reports"
+    weather_url: str = "https://archive-api.open-meteo.com/v1/archive"
+    eia_url: str = "https://api.eia.gov/v2/petroleum/pri/gnd/data/"
+
+    http_timeout: float = 60.0
+    history_years: int = 10               # how far back the first backfill goes
+    retrain_weekday: str = "sun"          # full retrain weekly; predictions refresh daily
+    schedule_hour_utc: int = 14           # ~9-10am US Eastern, after BLS 8:30 ET releases
+
+
+settings = Settings()
