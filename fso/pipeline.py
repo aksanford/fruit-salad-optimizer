@@ -21,8 +21,8 @@ SOURCES = {
 }
 
 
-def ingest_all(only: list[str] | None = None, full_ams: bool = False) -> int:
-    fns = {**SOURCES, "ams": partial(ams.ingest, full=full_ams)}
+def ingest_all(only: list[str] | None = None, full_ams: bool = False, ams_since: date | None = None) -> int:
+    fns = {**SOURCES, "ams": partial(ams.ingest, full=full_ams, since=ams_since)}
     return sum(run_source(name, fn) for name, fn in fns.items() if not only or name in only)
 
 

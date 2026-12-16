@@ -263,10 +263,14 @@ use the same landmarks as the store verdict:
 | above the usual 80% band | over 90th | **unusually pricey** |
 
 **Check.** The spreads are measured only on years before the test year, and then we count how many test-year
-prices land inside the 10th-to-90th band. This should be about 80%. In the first real run it was **70%** for the
-last year (`coverage_10_90_unseen` in `fso diagnose`). The same check on the two years before gave 73% and 88%.
-So the band is about right on average, but 2026 was a jumpier year than usual. With nine items and BLS's monthly
-data, that is as precise as this check can be. It is rerun at every training.
+prices land inside the 10th-to-90th band. This should be about 80%. With all nine items, the last year came out
+at **64%** (`coverage_10_90_unseen` in `fso diagnose`). The same check on earlier years, run on the seven older
+items, gave 59% (2022–23), 73% and 88%. So the band is too narrow in jumpy years and about right or too wide in
+calm ones. The reason is that a whole year tends to move together: when produce inflation hits, it hits every
+item at once, so a single year is effectively a handful of independent tests, not hundreds. We also tried
+widening the band by a factor learned from earlier test years. That gave 78% to 95% coverage, which was no closer
+to 80% on average, so it was left out. Read percentiles near the 10th and 90th as approximate. The check is
+rerun at every training.
 
 **Regions.** Where a region's BLS series has too little history for its own usual price, the app uses the
 national ratio of fair price to usual price (`usual_from: "US"`). A ratio carries over between regions even when

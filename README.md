@@ -133,6 +133,6 @@ fso/demo.py          synthetic data generator
 3. **Finer geography.** BLS publishes a few metro-area average prices. AMS has 6 retail regions. Both fit the
    `region` table (`level='metro'`).
 4. **More items.** Add a `Commodity` to `catalog.py` with its BLS item code and AMS names. Then run
-   `fso ingest --source ams --full` until it finishes (it resumes if interrupted). BLS and weather backfill new
-   series by themselves; AMS can't, because one report holds every item.
+   `fso ingest --source ams --full` once. If it stops partway, resume with `--since` and the last date it logged.
+   BLS and weather backfill new series by themselves; AMS can't, because one report holds every item.
 5. **Front end.** A phone-friendly page that calls `/check` (pick item, type price, get a verdict).
