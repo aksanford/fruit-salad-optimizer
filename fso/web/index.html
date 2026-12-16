@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fruit Salad Optimizer</title>
+<style>
+  :root {
+    --bg: #f7f6f2; --card: #fff; --ink: #1f2328; --muted: #646b73; --line: #e3e1da;
+    --great: #1a7f4b; --good: #3d9a5f; --typical: #646b73; --above: #b26a00; --over: #c0392b;
+    --accent: #2f6f4f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { padding: 24px 20px 8px; max-width: 1100px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 26px; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { max-width: 1100px; margin: 0 auto; padding: 12px 20px 40px; display: grid; gap: 16px; }
+  main > * { min-width: 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 17px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+  label.field { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  select, input[type=number] { font: inherit; padding: 6px 8px; border: 1px solid #c9c6bd; border-radius: 6px;
+                               background: #fff; color: var(--ink); }
+  select { min-width: 220px; max-width: 100%; }
+  .check { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #c9c6bd; background: #fff;
+           cursor: pointer; }
+  button:hover { background: #f0efe9; }
+  .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .salad { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .pick { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .pick .rank { font-size: 12px; color: var(--muted); }
+  .pick .name { font-weight: 600; font-size: 16px; }
+  .pick .price { font-variant-numeric: tabular-nums; }
+  .pick .why { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .empty { color: var(--muted); }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 760px; }
+  th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td input[type=number] { width: 90px; text-align: right; }
+  .unit { color: var(--muted); font-size: 12px; }
+  .sub { display: block; color: var(--muted); font-size: 12px; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+          white-space: nowrap; border: 1px solid currentColor; }
+  .t0 { color: var(--great); } .t1 { color: var(--good); } .t2 { color: var(--typical); }
+  .t3 { color: var(--above); } .t4 { color: var(--over); }
+  .advice { color: var(--above); font-size: 13px; }
+  tr.cat td { background: #faf9f6; font-weight: 600; font-size: 13px; color: var(--muted); }
+  .err { color: var(--over); }
+  details { font-size: 14px; }
+  details p { margin: 6px 0; }
+  footer { max-width: 1100px; margin: 0 auto; padding: 0 20px 30px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🍓 Fruit Salad Optimizer</h1>
+  <p>Is this store overcharging me? Is this item pricey right now? Which five buys are the best value today?</p>
+</header>
+
+<main>
+  <section class="card">
+    <div class="controls">
+      <label class="field">Region
+        <select id="region"></select>
+      </label>
+      <label class="field">Store
+        <select id="store"><option value="">Type my own prices</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="fruitOnly"> Fruit only</label>
+      <button id="clear" type="button">Clear prices</button>
+    </div>
+    <p class="note" id="storeNote"></p>
+    <p class="note err" id="error" hidden></p>
+  </section>
+
+  <section class="card">
+    <h2 id="saladTitle">Your fruit salad: the top 5 buys</h2>
+    <div class="salad" id="salad"></div>
+    <p class="note" id="saladNote"></p>
+  </section>
+
+  <section class="card">
+    <h2>Prices</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Item</th>
+            <th class="num">Fair price</th>
+            <th class="num">Normal at stores</th>
+            <th>Vs. usual for this time of year</th>
+            <th class="num">Shelf price</th>
+            <th>Store verdict</th>
+            <th>Value</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="note" id="asOf"></p>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>How to read this</summary>
+      <p><b>Fair price</b> is today's estimate of the average shelf price in the region. <b>Normal at stores</b> is the
+        range most stores (10th to 90th percentile) charge.</p>
+      <p><b>Store verdict</b> answers "is this store overcharging me?": where your shelf price sits among stores today,
+        from great deal (cheapest 10%) to overpriced (dearest 10%).</p>
+      <p><b>Vs. usual</b> answers "is this item pricey right now?": today's fair price against the item's usual price for
+        this time of year, after inflation.</p>
+      <p><b>Value</b> combines both into one percentile, and the five best values make the fruit salad. An item dearer
+        than three quarters of the comparison is never called a best buy.</p>
+    </details>
+  </section>
+</main>
+<footer>Data: BLS average prices, USDA AMS advertised and wholesale prices, Kroger shelf prices. API docs at <a href="/docs">/docs</a>.</footer>
+
+<script>
+const TIER = {  // verdict -> colour class, cheapest first
+  "great deal": 0, "good price": 1, "typical": 2, "above average": 3, "overpriced": 4,
+  "excellent value": 0, "good value": 1, "fair": 2, "poor value": 3, "skip it": 4,
+  "unusually cheap": 0, "cheaper than usual": 1, "usual": 2, "pricier than usual": 3, "unusually pricey": 4,
+};
+const UNIT = { lb: "lb", "12oz": "12 oz", each: "each", pint: "pint" };
+const $ = id => document.getElementById(id);
+const state = { items: [], prices: {}, ranked: null, storeDetails: {} };
+
+const money = v => v == null ? "" : "$" + Number(v).toFixed(2);
+const unit = u => UNIT[u] || u;
+const pct = v => (v > 0 ? "+" : "") + v.toFixed(0) + "%";
+const ordinal = n => n < 1 ? "under 1st" : n > 99 ? "over 99th" :
+  n + ((n % 100 >= 10 && n % 100 <= 20) ? "th" : ({1: "st", 2: "nd", 3: "rd"}[n % 10] || "th"));
+const chip = v => v ? `<span class="chip t${TIER[v] ?? 2}">${v}</span>` : "";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch (e) {}
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return r.json();
+}
+
+function showError(e) {
+  $("error").hidden = !e;
+  $("error").textContent = e ? "Something went wrong: " + e.message : "";
+}
+
+async function loadRegions() {
+  const regs = (await api("/regions")).filter(r => r.level === "national" || r.level === "census_region");
+  $("region").innerHTML = regs.map(r => `<option value="${r.code}">${esc(r.name)}</option>`).join("");
+  const saved = localStorage.getItem("fso.region");
+  if (saved && regs.some(r => r.code === saved)) $("region").value = saved;
+}
+
+async function loadStores() {
+  const region = $("region").value;
+  const list = await api("/stores" + (region !== "US" ? "?region=" + region : ""));
+  $("store").innerHTML = `<option value="">Type my own prices</option>` + list.map(s =>
+    `<option value="${esc(s.id)}">${esc(s.name)} · ${s.items} items · ${s.as_of}</option>`).join("");
+  $("storeNote").textContent = list.length ? "" :
+    "No stores with recent shelf prices in this region yet. Type the prices you see instead.";
+}
+
+async function loadItems() {
+  state.items = await api("/items?region=" + $("region").value);
+  render();
+}
+
+async function pickStore() {
+  const id = $("store").value;
+  state.storeDetails = {};
+  if (!id) { $("storeNote").textContent = ""; return; }
+  const s = await api("/stores/" + encodeURIComponent(id) + "/prices");
+  state.prices = { ...s.prices };
+  state.storeDetails = s.details || {};
+  if (s.region && s.region !== $("region").value) {   // a national view: score against the store's own region
+    $("region").value = s.region;
+    localStorage.setItem("fso.region", s.region);
+    await loadItems();
+  }
+  const missing = state.items.filter(i => !(i.commodity in s.prices)).map(i => i.name);
+  $("storeNote").textContent = `Prices from ${s.name}, newest ${s.as_of}.` +
+    (missing.length ? ` No price there for ${missing.join(", ")}: type one in if you have it.` : "");
+}
+
+let timer = null;
+function scheduleRank() { clearTimeout(timer); timer = setTimeout(rank, 250); }
+
+async function rank() {
+  const region = $("region").value;
+  const category = $("fruitOnly").checked ? "fruit" : null;
+  const known = new Set(state.items.map(i => i.commodity));
+  const prices = Object.fromEntries(Object.entries(state.prices).filter(([k, v]) => known.has(k) && v > 0));
+  try {
+    if (Object.keys(prices).length) {
+      // rank every priced item (so the table gets verdicts), then apply the fruit filter for the salad
+      const all = await api("/best-buys", { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify({ prices, region, top: 99 }) });
+      const salad = category ? await api("/best-buys", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                        body: JSON.stringify({ prices, region, top: 5, category }) })
+                             : { ...all, best_buys: all.best_buys.slice(0, 5) };
+      state.ranked = { all, salad, withPrices: true };
+    } else {
+      const salad = await api(`/best-buys?region=${region}&top=5` + (category ? "&category=" + category : ""));
+      state.ranked = { all: null, salad, withPrices: false };
+    }
+    showError(null);
+  } catch (e) { showError(e); }
+  render();
+}
+
+function render() {
+  renderSalad();
+  renderTable();
+}
+
+function renderSalad() {
+  const r = state.ranked;
+  const fruit = $("fruitOnly").checked;
+  if (!r) { $("salad").innerHTML = ""; return; }
+  const picks = r.salad.best_buys;
+  $("saladTitle").textContent = r.withPrices
+    ? `Your ${fruit ? "fruit salad" : "basket"}: the top ${Math.min(5, picks.length) || 5} buys at this store`
+    : `Cheapest right now compared with usual${fruit ? " (fruit)" : ""}`;
+  $("salad").innerHTML = picks.length ? picks.map((i, n) => r.withPrices ? `
+      <div class="pick">
+        <div class="rank">#${n + 1}</div>
+        <div class="name">${esc(i.name)}</div>
+        <div class="price">${money(i.your_price)} <span class="unit">/ ${unit(i.unit)}</span> ${chip(i.value_verdict)}</div>
+        <div class="why">Store: ${i.verdict} (${ordinal(i.store_percentile)} pct)${
+          i.vs_usual_price_pct != null ? `<br>${pct(i.vs_usual_price_pct)} vs. usual price` : ""}</div>
+      </div>` : `
+      <div class="pick">
+        <div class="rank">#${n + 1}</div>
+        <div class="name">${esc(i.name)}</div>
+        <div class="price">fair ${money(i.fair_price)} <span class="unit">/ ${unit(i.unit)}</span></div>
+        <div class="why">${chip(i.usual_verdict)} ${pct(i.vs_usual_pct)} vs. usual ${money(i.usual_price)}</div>
+      </div>`).join("")
+    : `<p class="empty">${r.withPrices ? "None of the items you priced is a good enough value to recommend here."
+                                       : "No item has enough price history yet to compare with its usual price."}</p>`;
+  const left = r.withPrices ? r.salad.others.length : 0;
+  $("saladNote").textContent = r.withPrices
+    ? (left ? `${left} other priced item${left > 1 ? "s" : ""} didn't make the cut: see the table for why.` : "")
+    : "Type shelf prices below (or pick a store) to rank what this store charges.";
+}
+
+function renderTable() {
+  const byCommodity = {};
+  if (state.ranked && state.ranked.all) {
+    for (const i of [...state.ranked.all.best_buys, ...state.ranked.all.others]) byCommodity[i.commodity] = i;
+  }
+  const fruitOnly = $("fruitOnly").checked;
+  let html = "", cat = null;
+  for (const it of state.items) {
+    if (fruitOnly && it.category !== "fruit") continue;
+    if (it.category !== cat) {
+      cat = it.category;
+      html += `<tr class="cat"><td colspan="7">${cat === "fruit" ? "Fruit" : cat === "vegetable" ? "Vegetables" : esc(cat)}</td></tr>`;
+    }
+    const a = byCommodity[it.commodity];
+    const d = state.storeDetails[it.commodity];
+    const v = state.prices[it.commodity];
+    html += `<tr>
+      <td>${esc(it.name)} <span class="unit">per ${unit(it.unit)}</span>${
+        d && d.description ? `<span class="sub">${esc(d.description)}${d.size ? " · " + esc(d.size) : ""}${
+          d.promo && d.regular && d.promo < d.regular ? " · on sale" : ""}</span>` : ""}</td>
+      <td class="num">${money(it.fair_price)}</td>
+      <td class="num">${money(it.normal_range[0])}–${money(it.normal_range[1])}</td>
+      <td>${it.usual_verdict ? `${chip(it.usual_verdict)} <span class="sub">${pct(it.vs_usual_pct)} vs. ${money(it.usual_price)}</span>`
+                             : `<span class="sub">not enough history</span>`}</td>
+      <td class="num"><input type="number" min="0" step="0.01" inputmode="decimal" data-c="${it.commodity}"
+            value="${v != null ? v : ""}" aria-label="Shelf price for ${esc(it.name)}"></td>
+      <td>${a ? `${chip(a.verdict)}<span class="sub">${ordinal(a.store_percentile)} pct, ${pct(a.vs_fair_price_pct)} vs. fair</span>` : ""}</td>
+      <td>${a ? chip(a.value_verdict) + (a.advice ? `<div class="advice">${esc(a.advice)}</div>` : "") : ""}</td>
+    </tr>`;
+  }
+  // keep the cursor in the box being typed in
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.c : null;
+  $("rows").innerHTML = html || `<tr><td colspan="7" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
+  if (focused) {
+    const el = document.querySelector(`input[data-c="${focused}"]`);
+    if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) {} }
+  }
+  const first = state.items[0];
+  $("asOf").textContent = first ? `Predictions for ${first.as_of}, anchored on BLS prices to ${first.based_on_bls_month}. ` +
+                                  `Prices are per the unit shown (BLS prices strawberries per 12 oz).` : "";
+}
+
+$("rows").addEventListener("input", e => {
+  const c = e.target.dataset.c;
+  if (!c) return;
+  const v = parseFloat(e.target.value);
+  if (v > 0) state.prices[c] = v; else delete state.prices[c];
+  if ($("store").value) { $("store").value = ""; state.storeDetails = {}; $("storeNote").textContent = "Edited prices."; }
+  scheduleRank();
+});
+$("region").addEventListener("change", async () => {
+  localStorage.setItem("fso.region", $("region").value);
+  try { await Promise.all([loadStores(), loadItems()]); await rank(); } catch (e) { showError(e); }
+});
+$("store").addEventListener("change", async () => {
+  try { await pickStore(); await rank(); } catch (e) { showError(e); }
+});
+$("fruitOnly").addEventListener("change", () => { localStorage.setItem("fso.fruitOnly", $("fruitOnly").checked ? "1" : ""); rank(); });
+$("clear").addEventListener("click", () => {
+  state.prices = {}; state.storeDetails = {}; $("store").value = ""; $("storeNote").textContent = ""; rank();
+});
+
+(async () => {
+  try {
+    $("fruitOnly").checked = localStorage.getItem("fso.fruitOnly") === "1";
+    await loadRegions();
+    await Promise.all([loadStores(), loadItems()]);
+    await rank();
+  } catch (e) { showError(e); }
+})();
+</script>
+</body>
+</html>

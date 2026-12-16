@@ -1,13 +1,24 @@
-"""Read-only HTTP API. Run with `uvicorn fso.api:app` (or `fso serve`)."""
+"""Read-only HTTP API and the web page at /. Run with `uvicorn fso.api:app` (or `fso serve`)."""
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from fso import best_buys as BB
+from fso import stores as ST
 from fso.db import tx
 from fso.model import rate_price
 
-app = FastAPI(title="Fruit Salad Optimizer", version="0.3.0")
+app = FastAPI(title="Fruit Salad Optimizer", version="0.4.0")
+WEB = Path(__file__).resolve().parent / "web"
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    """The web page: pick a region and a store (or type shelf prices), see verdicts and the top 5 buys."""
+    return FileResponse(WEB / "index.html")
 
 
 @app.get("/health")
@@ -84,3 +95,32 @@ def best_buys(body: ShelfPrices):
 def best_buys_season(region: str = "US", top: int = Query(5, ge=1), category: str | None = None):
     """Without shelf prices: which items are cheapest compared with their usual price for the time of year."""
     return BB.rank(BB.latest_rows(region), None, top, category)
+
+
+@app.get("/items")
+def items(region: str = "US"):
+    """Every item with a current prediction: fair price, the normal range of store prices, and how today's fair
+    price compares with the item's usual price for the time of year. What the web page shows before you enter
+    any shelf prices."""
+    out = []
+    for row in BB.latest_rows(region).values():
+        low = row["store_low"] if row.get("store_low") is not None else row["p10"]
+        high = row["store_high"] if row.get("store_high") is not None else row["p90"]
+        out.append({**BB.assess(row, None), "normal_range": [round(low, 2), round(high, 2)],
+                    "as_of": row["target_date"], "based_on_bls_month": row["anchor_date"]})
+    return sorted(out, key=lambda i: (i["category"], i["name"]))
+
+
+@app.get("/stores")
+def stores(region: str | None = None):
+    """Stores with shelf prices from the last two weeks (Kroger's API, or your own CSV imports)."""
+    return ST.list_stores(region)
+
+
+@app.get("/stores/{store_id:path}/prices")
+def store_prices(store_id: str):
+    """The newest shelf price of each item at one store, ready to send to POST /best-buys."""
+    got = ST.store_prices(store_id)
+    if not got:
+        raise HTTPException(404, f"no recent shelf prices for store {store_id}")
+    return got

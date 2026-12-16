@@ -26,7 +26,7 @@ fso = "fso.cli:app"
 
 [tool.setuptools]
 packages = ["fso", "fso.ingest"]
-package-data = {fso = ["schema.sql"]}
+package-data = {fso = ["schema.sql", "web/*"]}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

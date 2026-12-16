@@ -97,7 +97,32 @@ copy .env.example .env      # then paste in your API keys
 docker compose up -d --build
 ```
 Compose starts Postgres; the worker creates tables, does the first backfill, trains, predicts and then stays on schedule.
-The API runs at http://localhost:8000/docs.
+Open **http://localhost:8000** for the web page, or http://localhost:8000/docs for the API.
+
+### The web page
+
+Pick your region, then either pick a store (any Kroger store the daily job priced in the last two weeks, or a
+store from your own `fso import-csv` files) or type the shelf prices you see. The page shows, for every item:
+
+- the fair price and the normal range of store prices,
+- whether the item is pricey right now compared with its usual price for the time of year,
+- the store verdict for your shelf price (great deal ... overpriced) and the combined value verdict, with advice
+  when an item is dear,
+
+and at the top, the five best-value buys at that store ("Fruit only" for an actual fruit salad). With no prices
+entered, the top 5 are the items that are cheapest right now compared with their usual price.
+
+The page needs predictions in the database. To try it on synthetic data first (PowerShell):
+```
+docker compose up -d db
+docker compose run --rm api fso init-db
+docker compose run --rm api fso seed-demo
+docker compose run --rm api fso train
+docker compose run --rm api fso predict
+docker compose up -d api          # then open http://localhost:8000
+```
+After a rebuild (`docker compose up -d --build api`) the page picks up code changes. Run
+`docker compose run --rm api fso seed-demo --clear` before going back to real data.
 
 **Without Docker** (Python 3.11+ and a local Postgres 16):
 ```
@@ -129,7 +154,9 @@ fso/seasonal.py      usual price for the time of year, and how far a normal year
 fso/best_buys.py     combine store and vs-usual percentiles, rank, advise
 fso/pipeline.py      ingest all -> re-predict if changed
 fso/scheduler.py     APScheduler jobs
-fso/api.py           FastAPI: /prices, /check, /best-buys, /commodities, /regions, /health
+fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /commodities, /regions, /health
+fso/stores.py        stores with recent shelf prices (Kroger, CSV imports), for the web page's store picker
+fso/web/index.html   the web page: one file, no build step
 fso/demo.py          synthetic data generator
 ```
 

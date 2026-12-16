@@ -24,3 +24,43 @@ def test_end_to_end():
     body = client.get("/check", params={"commodity": "bananas", "price": 0.01, "region": "MW"}).json()
     assert body["verdict"] == "great deal" and body["region"] == "MW"
     assert len(client.get("/prices", params={"region": "S"}).json()) == 9
+
+
+def test_web_page_and_store_endpoints():
+    """The web page's endpoints: items with verdicts, the store picker, and a store's prices."""
+    from datetime import date, timedelta
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso.api import app
+    from fso.db import commodity_ids, tx, upsert_prices
+
+    client = TestClient(app)
+    page = client.get("/")
+    assert page.status_code == 200 and "Fruit Salad Optimizer" in page.text
+    if not client.get("/prices").json():
+        pytest.skip("no predictions (run test_end_to_end first)")
+    items = client.get("/items", params={"region": "MW"}).json()
+    assert {"fair_price", "normal_range", "category"} <= set(items[0])
+
+    with tx() as conn:
+        ids = commodity_ids(conn)
+        conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'TEST%'"))
+        upsert_prices(conn, [dict(source="kroger", price_type="store_shelf", commodity_id=ids[slug], region_code="MW",
+                                  obs_date=date.today() - timedelta(days=d), variant=f"TEST1|{d}lb", price=p,
+                                  raw={"chain": "KROGER", "city": "Cincinnati", "state": "OH"})
+                             for slug, p, d in (("bananas", 0.59, 1), ("bananas", 0.69, 3), ("lemons", 2.49, 1))])
+    try:
+        stores = client.get("/stores", params={"region": "MW"}).json()
+        test_store = next(s for s in stores if s["id"] == "kroger:TEST1")
+        assert test_store["items"] == 2 and "Cincinnati" in test_store["name"]
+        assert all(s["id"] != "kroger:TEST1" for s in client.get("/stores", params={"region": "W"}).json())
+        got = client.get("/stores/kroger:TEST1/prices").json()
+        assert got["prices"] == {"bananas": 0.59, "lemons": 2.49}   # newest price per item
+        ranked = client.post("/best-buys", json={"prices": got["prices"], "region": got["region"]}).json()
+        assert len(ranked["best_buys"]) + len(ranked["others"]) == 2
+        assert client.get("/stores/kroger:nope/prices").status_code == 404
+    finally:
+        with tx() as conn:
+            conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'TEST%'"))
