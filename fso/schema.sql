@@ -93,3 +93,7 @@ FROM prediction p
 JOIN commodity c ON c.id = p.commodity_id
 JOIN region r ON r.code = p.region_code
 ORDER BY p.commodity_id, p.region_code, p.target_date DESC;
+
+-- v0.2: older error messages could hold API keys from request URLs; mask them.
+UPDATE ingest_run SET message = regexp_replace(message, '(api_key|registrationkey)=[^&[:space:]'']+', '\1=***', 'gi')
+WHERE message ~* '(api_key|registrationkey)=[^*]';

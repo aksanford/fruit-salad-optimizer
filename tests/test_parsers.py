@@ -51,6 +51,38 @@ def test_ams_parse_maps_region_commodity_variety_and_pack():
     assert "HAWAII U.S." in reasons["region_not_mapped"]
 
 
+def test_ams_parse_real_mars_field_names():
+    """Row shapes copied from the MARS API response for report 3324 (December 2026)."""
+    common = {"community": "Fruit", "report_begin_date": "12/05/2026", "report_end_date": "12/11/2026",
+              "published_date": "12/11/2026 16:48:16", "slug_id": 3324, "organic": "No"}
+    rows = [
+        {**common, "commodity": "Bananas", "variety": "N/A", "region": "Northeast", "size": "per lb",
+         "price_Range": "0.59 - 0.69", "stores_with_Ads": 380, "wtd_Avg_Price": 0.60, "%_Marked_Local": None,
+         "_section": "Report by Region"},
+        {**common, "commodity": "Bananas", "variety": "N/A", "region": "SouthCentral", "size": "per lb",
+         "price_Range": "0.49", "stores_with_Ads": 97, "wtd_Avg_Price": 0.49, "_section": "Report by Region"},
+        {**common, "commodity": "Bananas", "variety": "N/A", "region": "Northeast", "size": "per lb",
+         "store_count": 380, "wtd_avg_price": 0.60, "_section": "Report Details"},   # duplicate of the first row
+        {**common, "commodity": "Bananas", "variety": "N/A", "region": "National", "size": "per lb",
+         "store_count": 1243, "wtd_avg_price": 0.59, "_section": "Report Details"},
+        {"report_date": "12/11/2026", "_section": "Report Header"},
+    ]
+    out = ams.parse_rows(rows, "retail_advertised", "3324")
+    by_region = {r["region_code"]: r for r in out}
+    assert set(by_region) == {"AMS_NORTHEAST", "AMS_SOUTH_CENTRAL", "US"}
+    ne = by_region["AMS_NORTHEAST"]
+    assert (ne["price"], ne["price_low"], ne["price_high"], ne["sample_n"], ne["variant"], ne["obs_date"]) == (
+        0.60, 0.59, 0.69, 380, "conventional||lb", date(2026, 12, 11))
+    assert by_region["AMS_SOUTH_CENTRAL"]["price_low"] == by_region["AMS_SOUTH_CENTRAL"]["price_high"] == 0.49
+    assert by_region["US"]["sample_n"] == 1243
+
+
+def test_redact_api_keys():
+    from fso.ingest.base import _redact
+    assert _redact("for url 'https://api.eia.gov/x?api_key=abc123&frequency=weekly'") == (
+        "for url 'https://api.eia.gov/x?api_key=***&frequency=weekly'")
+
+
 def test_ams_organic_section():
     rows = [{"report_date": "12/04/2026", "region": "NATIONAL", "commodity": "Bananas", "unit": "per lb",
              "wtd_avg_price": "0.78"}]

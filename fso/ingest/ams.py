@@ -19,48 +19,57 @@ DATE_FIELDS = ("report_date", "report_end_date", "published_date", "report_begin
 REGION_FIELDS = ("region", "region_name", "market_location_name", "market", "city_name")
 COMMODITY_FIELDS = ("commodity", "commodity_name")
 VARIETY_FIELDS = ("variety", "var", "variety_name")
-UNIT_FIELDS = ("unit", "package", "pkg", "unit_of_sale", "item_size")
+UNIT_FIELDS = ("size", "unit", "package", "pkg", "unit_of_sale", "item_size")
 AVG_FIELDS = ("weighted_avg_price", "wtd_avg_price", "weighted_average", "avg_price", "price_avg", "mostly_avg")
 LOW_FIELDS = ("price_min", "low_price", "price_low", "low_price_min")
 HIGH_FIELDS = ("price_max", "high_price", "price_high", "high_price_max")
-COUNT_FIELDS = ("store_count", "number_of_stores", "stores", "number_of_ads", "num_ads", "ad_count")
+COUNT_FIELDS = ("stores_with_ads", "store_count", "number_of_stores", "stores", "number_of_ads", "num_ads", "ad_count")
+RANGE_FIELDS = ("price_range",)          # "0.59 - 0.69", or "3.99" when every ad had one price
 ORGANIC_FIELDS = ("organic", "organic_conventional", "production_method", "type")
 
 
-# If none of the exact names above is present, a field whose name contains one of these fragments is used.
-# MARS field names differ between reports and have changed over time; `fso ams-audit` prints what it found.
+# Field names as seen in the MARS API for report 3324 (December 2026): size, wtd_Avg_Price, price_Range,
+# stores_with_Ads, organic. Names are compared case-insensitively. If none of the candidates is present, a field
+# whose name contains one of these words (split on "_") is used; `fso ams-audit` prints what it picked.
 FUZZY = {
-    UNIT_FIELDS: ("unit", "package", "pkg"),
-    AVG_FIELDS: ("wtd_avg", "weighted_avg", "avg_price", "average"),
-    LOW_FIELDS: ("price_min", "low_price", "min_price", "price_low"),
-    HIGH_FIELDS: ("price_max", "high_price", "max_price", "price_high"),
-    COUNT_FIELDS: ("store", "number_of_ads", "ad_count", "num_ads"),
+    UNIT_FIELDS: ("unit", "package", "pkg", "size"),
+    AVG_FIELDS: ("avg", "average"),
+    COUNT_FIELDS: ("stores", "store", "ads"),
     VARIETY_FIELDS: ("variety",),
     REGION_FIELDS: ("region",),
     COMMODITY_FIELDS: ("commodity",),
+    RANGE_FIELDS: ("range",),
 }
 
 
 def resolve_field(row: dict, names: tuple[str, ...]) -> str | None:
-    """Which key of `row` holds this kind of value: an exact candidate first, then a fuzzy match."""
+    """Which key of `row` holds this kind of value: an exact candidate first, then a whole-word match."""
+    lower = {k.lower(): k for k in row if not k.startswith("_")}
     for n in names:
-        if n in row:
-            return n
-    for frag in FUZZY.get(names, ()):
-        for k in row:
-            if frag in k.lower() and not k.startswith("_"):
+        if n in lower:
+            return lower[n]
+    for word in FUZZY.get(names, ()):
+        for lk, k in lower.items():
+            if word in lk.split("_"):
                 return k
     return None
 
 
 def _pick(row: dict, names: tuple[str, ...]):
-    for n in names:
-        v = row.get(n)
-        if v not in (None, "", "N/A"):
-            return v
     k = resolve_field(row, names)
     v = row.get(k) if k else None
     return None if v in (None, "", "N/A") else v
+
+
+def parse_range(v) -> tuple[float | None, float | None]:
+    """'0.59 - 0.69' -> (0.59, 0.69); '3.99' -> (3.99, 3.99)."""
+    if v is None:
+        return None, None
+    parts = [_num(x) for x in re.split(r"\s*-\s*", str(v).strip()) if x.strip()]
+    parts = [x for x in parts if x is not None]
+    if not parts:
+        return None, None
+    return min(parts), max(parts)
 
 
 def _num(v) -> float | None:
@@ -164,6 +173,9 @@ def parse_rows(rows: list[dict], price_type: str, slug: str, reasons: dict | Non
         if str(r.get("_section", "")).upper() == "REPORT HEADER":
             drop("report_header")
             continue
+        if str(r.get("_section", "")).upper() == "REPORT DETAILS" and region != "US":
+            drop("regional_row_in_details_section")  # the same row, with its price range, is in "Report by Region"
+            continue
         name = str(_pick(r, COMMODITY_FIELDS) or "")
         variety = str(_pick(r, VARIETY_FIELDS) or "")
         commodity = match_commodity(name, variety)
@@ -183,6 +195,9 @@ def parse_rows(rows: list[dict], price_type: str, slug: str, reasons: dict | Non
         c = catalog.COMMODITY_BY_SLUG[commodity]
         factor = c.unit_lb / lbs if lbs else 1.0   # 'each' stays per item
         low, high = _num(_pick(r, LOW_FIELDS)), _num(_pick(r, HIGH_FIELDS))
+        if low is None and high is None:
+            low, high = parse_range(_pick(r, RANGE_FIELDS))
+        variety = "" if variety.upper() == "N/A" else variety
         variant = "|".join(["organic" if _is_organic(r) else "conventional", variety.lower(), label])
         count = _num(_pick(r, COUNT_FIELDS))
         out.append(dict(source=f"ams_{slug}", price_type=price_type, slug=commodity, region_code=region,

@@ -127,7 +127,8 @@ def ams_audit(slug: str = "3324", days: int = 21):
             used = {kind: A.resolve_field(sec[0], names) for kind, names in [
                 ("date", A.DATE_FIELDS), ("region", A.REGION_FIELDS), ("commodity", A.COMMODITY_FIELDS),
                 ("variety", A.VARIETY_FIELDS), ("unit", A.UNIT_FIELDS), ("avg", A.AVG_FIELDS), ("low", A.LOW_FIELDS),
-                ("high", A.HIGH_FIELDS), ("count", A.COUNT_FIELDS), ("organic", A.ORGANIC_FIELDS)]}
+                ("high", A.HIGH_FIELDS), ("range", A.RANGE_FIELDS), ("count", A.COUNT_FIELDS),
+                ("organic", A.ORGANIC_FIELDS)]}
             typer.echo("Fields the parser will use: " + json.dumps(used))
     reasons: dict = {}
     parse_rows(rows, "retail_advertised", slug, reasons)
