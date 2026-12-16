@@ -114,7 +114,7 @@ def pick(slug: str, products: list[dict]) -> dict | None:
 
 
 def ingest(day: date | None = None) -> tuple[int, int]:
-    """One day's shelf prices at the sampled stores: about 48 stores x 7 searches = 340 product calls a day;
+    """One day's shelf prices at the sampled stores: about 46 stores x 7 searches = 320 product calls a day;
     Kroger's free tier allows 10,000."""
     client = Client()
     day = day or date.today()

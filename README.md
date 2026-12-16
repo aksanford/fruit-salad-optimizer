@@ -70,14 +70,19 @@ Potatoes, white        $ 0.94/lb    normal $0.72-$1.14   -5.3% vs usual (cheaper
 | [BLS Average Price](https://www.bls.gov/cpi/additional-resources/average-price-publication-list.htm) via API v2 | Retail $/lb for ~10 items, US + 4 census regions | Monthly | Free | Implemented; parser tested against the documented response format |
 | BLS CPI (`CUUR####SAF113`, `SAF11`) | Fruit & veg CPI and food-at-home CPI by region | Monthly | Same | Implemented |
 | [USDA AMS MyMarketNews](https://mymarketnews.ams.usda.gov/mars-api), report 3324 [National Retail Report](https://mymarketnews.ams.usda.gov/viewReport/3324) | Advertised supermarket prices by AMS region, 270+ retailers | Weekly (Fri) | Free | Implemented. Varieties and pack sizes parsed; `fso ams-audit` shows kept and dropped rows |
-| USDA AMS terminal-market reports | Wholesale prices by city | Daily | Same | Plumbing is ready. Add report slugs to `catalog.AMS_REPORTS` (find them with `fso ams-reports --search terminal`) |
+| USDA AMS terminal-market reports | Wholesale prices in 11 city markets (14 with closed ones) | Daily | Same | Implemented (`ams_terminal`). Stored weekly; the model uses a chained wholesale index |
+| BLS Producer Price Index | What growers are paid, per item | Monthly | Same as BLS | Ingested (`bls_ppi`); tested and not used by the model (it didn't help) |
+| [Kroger developer API](https://developer.kroger.com/) | Shelf prices at ~46 Kroger-family stores | Daily | Free (client id and secret) | Implemented (`kroger`). Checks the store range; see methodology section 4 |
 | [Open-Meteo archive](https://open-meteo.com/) | Temp/precip at 11 growing areas (Salinas, Yuma, Immokalee, Culiacán, Guayaquil…) | Daily | None | Implemented |
 | EIA | Retail diesel, US + PADD regions | Weekly | Free | Implemented |
 | Your own CSV | Shelf prices you or users record | Any | n/a | `fso import-csv` |
 
 USDA NASS (crop yields) and ERS (annual fruit and vegetable prices) are good next additions as slow-moving
-features. Grocery-store scraping is deliberately left out. Most retailers' terms forbid it. Kroger has an official
-[developer API](https://developer.kroger.com/) with store-level prices, which is the cleaner route.
+features. Grocery-store scraping is deliberately left out, because most retailers' terms forbid it. Kroger's
+official API is used instead.
+
+`fso backtest` scores the model with and without each optional group of inputs over four test years. An input is
+used only if it helps (`features.KEPT_GROUPS`).
 
 ## Run it
 

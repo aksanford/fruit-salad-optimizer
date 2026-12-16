@@ -55,9 +55,62 @@ figure is for November, and it is the November *average*. Prices may have moved 
 | Fruit and vegetable CPI, year on year | General produce inflation | BLS CPI |
 | Diesel price, year on year | Most produce moves by truck | EIA |
 | Rain, heat and frost at the main growing areas | Weather shocks cut supply weeks later | Open-Meteo |
+| Wholesale prices now vs. the last BLS month | Stores reprice after their own costs move, so a wholesale move shows up on the shelf a few weeks later | USDA AMS terminal markets |
+| Trend in wholesale prices over the last 4 weeks | Which way costs are heading | same |
 
 One model is shared by all items and regions (a gradient-boosted tree model, LightGBM), so items with less
 history learn from items with more.
+
+**Wholesale prices (added December 2026).** USDA reports what wholesalers in big-city produce markets charge
+grocers and restaurants, every working day: Atlanta, Baltimore, Boston, Chicago, Columbia SC, Detroit, Los
+Angeles, Miami, New York, Philadelphia and Asheville, plus Dallas, San Francisco and Saint Louis until they
+closed. Each market quotes many versions of one item, for example bananas from Mexico in 40 lb cartons and
+bananas from Costa Rica in 40 lb cartons. We keep the conventional, field-grown versions of what BLS prices
+(navel oranges only, russet and round white potatoes, whole romaine rather than hearts, and so on), and average
+each version's daily price into a weekly one.
+
+Which versions are quoted changes with the season. In winter more tomatoes come from Mexico, and in summer more
+from Florida and the eastern states. A plain average of all quotes would move when that mix changes, even if no
+price did. So we build a *chained index* instead. For each version, we take its price change since it was last
+quoted. The middle (median) change across all versions of the item that week is the market's change for the
+week. Adding up the weekly changes gives the index. Only changes are ever used, never price levels, so the
+package size never needs converting. The model gets two inputs from it:
+
+- how far the index has moved between the last BLS month and the last two weeks, and
+- the last four weeks against the four weeks before them.
+
+**Check: does it help?** `fso backtest` trains the model as of four different dates, a year apart, and scores
+each on the following year, which it never saw. Each version of the model is fitted three times with different
+random seeds and averaged, so a lucky fit can't decide the result. A single test year is not enough, because a
+produce shock hits every item at once and makes one year behave like a handful of tests.
+
+| Test year from | Without wholesale | With wholesale | "No change since last BLS month" |
+|---|---|---|---|
+| Nov 2022 | 3.64% | **3.48%** | 5.01% |
+| Nov 2023 | 3.94% | **3.57%** | 4.93% |
+| Nov 2024 | 3.99% | **3.91%** | 5.56% |
+| Nov 2025 | 5.37% | **4.66%** | 5.95% |
+| **Average** | 4.24% | **3.90%** | 5.36% |
+
+*Typical error of the fair price (mean absolute percentage error against the BLS price that was later published).*
+
+Wholesale prices made the fair price more accurate in all four years, by 8% on average, and the band's quantile
+(pinball) loss fell by 9% as well. So they are kept. The biggest gain was in the most recent and most volatile
+year.
+
+**Tried and left out: grower prices (Producer Price Index).** BLS also publishes what growers are paid for most
+of these items (navel oranges, lemons, grapefruit, strawberries, potatoes, lettuce and tomatoes, but not
+bananas, which are imported). It seemed a natural early signal. In the same test it made the fair price slightly
+*worse* in three of the four years (4.27% on average, against 4.24% without it). The reason is timing. The PPI
+for a month comes out about when the BLS retail price for that month does, so by the time we can use it, the
+retail price has already caught up with it. The wholesale reports are daily, so they cover exactly the weeks the
+retail data has not reached yet. The PPI is still downloaded (`fso ingest --source bls_ppi`), and `fso backtest`
+re-tests it at any time, but the model does not use it.
+
+**Not tried yet: shipment volumes.** USDA's daily movement reports give how much of each item was shipped. They
+are spread over 15 shipping-point and import offices, and adding them up without counting the same load twice
+needs more care than one night allowed. Wholesale prices already reflect supply and demand meeting, so volumes
+are likely to add less than they did before wholesale prices were in.
 
 **Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
 don't predict it. BLS has stopped publishing some series, for example most regional strawberry series in
@@ -194,6 +247,51 @@ training run:
 Until there are 30 shelf prices, `fso diagnose` shows `"verified": false`. 30 is the point at which an 80%
 coverage estimate is accurate to about ±7 percentage points, which is good enough to tell a range that is
 far too narrow from one that is about right. With 100 prices it is about ±4 points.
+
+**Kroger shelf prices (added December 2026).** Kroger's free developer API gives the current shelf price of every
+product in each of its stores. Every day the app looks up the two stores nearest each of 24 ZIP codes in the
+South, Midwest and West (Kroger, Smith's, Ralphs, King Soopers, Dillons, Mariano's, Fred Meyer, Fry's, QFC
+and others; Kroger has almost no stores in the Northeast). For each item it keeps one price, in the BLS unit: the
+item sold loose by the pound if the store has it, otherwise the package with its weight on the label that is
+closest to the common size (a 1 lb clamshell of strawberries, a 4 lb bag of navel oranges). The sale price is used
+when one is running, since that's what you pay. Lettuce is sold by the head with no weight, so it can't be
+converted and isn't collected.
+
+**Why Kroger prices check the range but don't rescale it.** The range answers "what do most stores, of every
+chain, charge?". Kroger is one chain, and a chain prices most of its stores alike: its 4 lb bag of navel oranges
+was $5.00 in 38 of the 44 stores that had it. Rescaling the range to fit one chain's prices would measure
+where Kroger sits, not how far stores in general spread. So Kroger prices are reported as a check
+(`kroger_check` in `fso diagnose`). Only shelf prices from many different stores (`fso import-csv`) can rescale
+the range.
+
+*First check, 16 December 2026: 218 prices from 44 stores, one day.*
+
+| Item (pack) | Prices | Inside the range | Below | Above | Kroger's median percentile |
+|---|---|---|---|---|---|
+| Bananas (loose) | 44 | 61% | 39% | 0% | 23rd |
+| Navel oranges (4 lb bag) | 28 | 100% | 0% | 0% | 23rd |
+| Lemons (2 lb bag) | 44 | 89% | 0% | 11% | 46th |
+| Grapefruit (5 lb bag) | 15 | 73% | 27% | 0% | 18th |
+| Strawberries (1 lb) | 15 | 87% | 13% | 0% | 56th |
+| Potatoes, white (loose) | 44 | 91% | 5% | 5% | 59th |
+| Tomatoes, field (loose) | 24 | 100% | 0% | 0% | 72nd |
+| **All** | **218** | **85%** | **12%** | **3%** | **37th** |
+
+What this shows:
+
+- **The range is about the right width.** 85% of Kroger prices fall inside it, against 80% if Kroger were a
+  typical store. Only 3% are above it, so the range does not call ordinary prices "overpriced".
+- **Bags are cheaper per pound than the average.** Kroger's oranges, lemons and grapefruit came in bags, and bags
+  cost less per pound than loose fruit. That is why they sit low in the range (18th to 23rd percentile). The BLS
+  average mixes loose and bagged, so this is expected and is not a sign the range is wrong.
+- **Bananas are the one to watch.** Kroger sells loose bananas for $0.49 to $0.75/lb. With a fair price of
+  $0.61, 39% of its banana prices fall below the range. Either Kroger prices bananas unusually low (it often uses
+  them to draw shoppers in), or the range is too narrow below the fair price for bananas. The banana range comes
+  from USDA ads, where its spread was the narrowest of all items (11% for one store). A month of daily checks
+  will tell the two apart: if Kroger stays this far below every day, it is the chain, and a check against prices
+  from other chains (`fso import-csv`) is the next step.
+- **One day is one data point per store.** Prices within a chain and a day move together, so these 218 prices
+  are worth far fewer independent checks. The check reruns at every training as the daily history grows.
 
 ## 5. Is the item pricey right now? (vs. usual)
 
@@ -352,9 +450,9 @@ anywhere in the pack name, so a 5 lb bag of potatoes at $3.49 went in as $3.49/l
 
 ## 8. What is not in here yet
 
-- Wholesale (terminal market) prices: the plumbing exists, but no report slugs have been added yet.
-- Store-level prices from a retailer API (for example Kroger's), which would give many shelf prices for Check 2
-  without manual logging.
+- Shipment volumes (USDA movement reports), see section 2.
+- Shelf prices from chains other than Kroger, which are what can actually rescale the store range (section 4,
+  step 5).
 - Items whose BLS series has ended (apples, grapes, pears, peaches, cherries, peppers, broccoli) are left out.
   A later version could anchor them on USDA advertised prices instead, with their own checks. That would
   roughly double the list.

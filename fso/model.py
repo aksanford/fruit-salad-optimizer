@@ -146,7 +146,11 @@ def train() -> int:
     metrics["train_rows"] = len(df)
     spreads = SR.ad_spreads(frames["prices"])
     years, metrics["store_spread_holdout"] = SR.choose_window(spreads)
-    bundle.store = SR.calibrate(_shelf_with_predictions(frames, bundle), SR.estimate(spreads, years))
+    shelf = _shelf_with_predictions(frames, bundle)
+    # Kroger is one chain, so its prices check the range but do not rescale it (methodology.md, section 4, step 5)
+    is_chain = shelf.source.isin(SR.SINGLE_CHAIN_SOURCES)
+    bundle.store = SR.calibrate(shelf[~is_chain], SR.estimate(spreads, years))
+    bundle.store.chain_check = SR.chain_check(shelf[is_chain], bundle.store, slug_of)
     bundle.seasonal = SE.choose_window(_real_prices(frames))
     metrics["vs_usual"] = bundle.seasonal.report
     metrics["store_spread"] = {"window_years": years or "all", "pooled_down": round(bundle.store.pooled[0], 4),
@@ -154,7 +158,7 @@ def train() -> int:
                                "by_commodity": {slug_of.get(c, c): {"down": round(d, 4), "up": round(u, 4),
                                                                     **bundle.store.fit.get(c, {})}
                                                 for c, (d, u) in bundle.store.by_commodity.items()},
-                               **bundle.store.calibration}
+                               **bundle.store.calibration, "kroger_check": bundle.store.chain_check}
     log.info("trained %s on %d rows: %s", bundle.kind, len(df), metrics)
     with tx() as conn:
         return conn.execute(text("""INSERT INTO model_run (kind, train_rows, metrics, artifact)
@@ -172,7 +176,7 @@ def _shelf_with_predictions(frames: dict, bundle: Bundle) -> pd.DataFrame:
     """Shelf prices you recorded, each paired with what the model would have said that day (only data
     from before that day is used as the anchor)."""
     p = frames["prices"]
-    shelf = p[p.price_type == "store_shelf"][["commodity_id", "region_code", "obs_date", "price"]]
+    shelf = p[p.price_type == "store_shelf"][["source", "commodity_id", "region_code", "obs_date", "variant", "price"]]
     parts = []
     for day, g in shelf.groupby("obs_date"):
         rows = F.prediction_rows(frames, pd.Timestamp(day))
@@ -181,7 +185,8 @@ def _shelf_with_predictions(frames: dict, bundle: Bundle) -> pd.DataFrame:
         b = np.exp(bundle.predict_log_ratio(rows)) * rows.anchor_price.to_numpy()[:, None]
         pred = rows[["commodity_id", "region_code"]].assign(p10=b[:, 0], p50=b[:, 1], p90=b[:, 2])
         parts.append(g.merge(pred, on=["commodity_id", "region_code"]))
-    return pd.concat(parts) if parts else pd.DataFrame(columns=["commodity_id", "price", "p10", "p50", "p90"])
+    return pd.concat(parts) if parts else pd.DataFrame(columns=["source", "commodity_id", "region_code", "obs_date",
+                                                                "variant", "price", "p10", "p50", "p90"])
 
 
 def latest_model() -> tuple[int, Bundle] | None:
