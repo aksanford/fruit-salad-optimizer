@@ -116,3 +116,31 @@ def ingest_cpi() -> tuple[int, int]:
             rows += [dict(series_code=code, region_code=region, obs_date=d, value=v, source="bls_cpi") for d, v in pts]
     with tx() as conn:
         return len(rows), upsert_covariates(conn, rows)
+
+
+def ppi_series() -> dict[str, list[str]]:
+    """PPI series id -> commodity slugs (iceberg and romaine share BLS's one lettuce index)."""
+    out: dict[str, list[str]] = {}
+    for c in catalog.COMMODITIES:
+        if c.ppi_series:
+            out.setdefault(c.ppi_series, []).append(c.slug)
+    return out
+
+
+def ingest_ppi() -> tuple[int, int]:
+    """Producer Price Index per item (what growers are paid), national, monthly. Stored as covariate
+    'PPI:<slug>'. BLS revises a PPI month four months after first publishing it; we keep the latest value."""
+    if not settings.bls_api_key:
+        raise SkipSource("BLS_API_KEY not set")
+    last = last_obs_date("covariate_observation", "bls_ppi")
+    today = date.today()
+    start = today.year - settings.history_years if last is None else min(last.year, today.year) - 1
+    mapping = ppi_series()
+    rows = []
+    for parsed in _fetch_all(list(mapping), start, today.year):
+        for sid, pts in parsed.items():
+            for slug in mapping[sid]:
+                rows += [dict(series_code=f"PPI:{slug}", region_code="US", obs_date=d, value=v, source="bls_ppi")
+                         for d, v in pts]
+    with tx() as conn:
+        return len(rows), upsert_covariates(conn, rows)

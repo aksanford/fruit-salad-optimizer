@@ -28,12 +28,14 @@ class Bundle:
     band_scale: float = 1.0                     # conformal widening so p10-p90 really covers ~80%
     store: SR.StoreSpread = field(default_factory=SR.StoreSpread)  # how far one store sits from the average
     seasonal: SE.Seasonal = field(default_factory=SE.Seasonal)     # how "usual" for the time of year is measured
+    features: list = field(default_factory=lambda: list(F.FEATURES))  # the inputs this model was trained on
 
     def predict_log_ratio(self, X: pd.DataFrame) -> np.ndarray:
         if self.kind == "naive":
             out = np.tile([self.naive_q[q] for q in QUANTILES], (len(X), 1))
         else:
-            out = np.column_stack([self.models[q].predict(X[F.FEATURES]) for q in QUANTILES])
+            cols = getattr(self, "features", F.LEGACY_FEATURES)  # models saved before v0.4 have no list
+            out = np.column_stack([self.models[q].predict(X[cols]) for q in QUANTILES])
         out = np.sort(out, axis=1)  # quantile models can cross; keep p10 <= p50 <= p90
         mid = out[:, [1]]
         return mid + (out - mid) * self.band_scale
@@ -47,19 +49,22 @@ def _calibrate(lr: np.ndarray, y: np.ndarray, target: float = 0.8) -> float:
     return float(max(1.0, np.quantile(need, target)))
 
 
-def _fit(df: pd.DataFrame) -> Bundle:
+def _fit(df: pd.DataFrame, features: list | None = None, seed: int = 0) -> Bundle:
+    features = list(features or F.FEATURES)
     y = np.log(df.price / df.anchor_price)
     if len(df) < MIN_ROWS_FOR_LGBM:
-        return Bundle("naive", naive_q={q: float(np.quantile(y, q)) if len(y) else 0.0 for q in QUANTILES})
+        return Bundle("naive", naive_q={q: float(np.quantile(y, q)) if len(y) else 0.0 for q in QUANTILES},
+                      features=features)
     import lightgbm as lgb
     models = {}
     for q in QUANTILES:
+        # fixed seed: row and column subsampling would otherwise make two runs on the same data differ
         m = lgb.LGBMRegressor(objective="quantile", alpha=q, n_estimators=400, learning_rate=0.03,
                               num_leaves=31, min_child_samples=20, subsample=0.8, subsample_freq=1,
-                              colsample_bytree=0.8, verbose=-1)
-        m.fit(df[F.FEATURES], y, categorical_feature=["commodity_code", "region_code_n"])
+                              colsample_bytree=0.8, random_state=seed, verbose=-1)
+        m.fit(df[features], y, categorical_feature=["commodity_code", "region_code_n"])
         models[q] = m
-    return Bundle("lgbm_quantile", models=models)
+    return Bundle("lgbm_quantile", models=models, features=features)
 
 
 def evaluate(df: pd.DataFrame) -> dict:
@@ -92,6 +97,41 @@ def evaluate(df: pd.DataFrame) -> dict:
         "band_scale": round(scale, 3), "calibrated_on_rows": int(cal.sum()),
         "coverage_p10_p90_calibrated_unseen": round(float(np.mean(inside[~cal])), 3) if (~cal).any() else None,
     }
+
+
+def _pinball(lr: np.ndarray, y: np.ndarray) -> float:
+    """Mean quantile (pinball) loss of the p10/p50/p90 log-ratio predictions: lower is better, and it rewards
+    both a good middle and honest band edges."""
+    loss = [np.mean(np.maximum(q * (y - lr[:, i]), (q - 1) * (y - lr[:, i]))) for i, q in enumerate(QUANTILES)]
+    return float(np.mean(loss))
+
+
+def backtest(df: pd.DataFrame, feature_sets: dict[str, list], folds: int = 4, seeds: int = 3) -> pd.DataFrame:
+    """Rolling-origin backtest: for each of the last `folds` years, train on everything before that year and
+    score the year (BLS months the model never saw). Every feature set is scored on the same rows with the same
+    seeds, so differences come from the inputs alone. One test year is a few hundred rows that move together
+    (a produce shock hits every item at once), so a single year can flatter or punish a change; several years,
+    each averaged over `seeds` fits, are what decide whether an input is kept.
+    Returns one row per feature set and fold: mape_p50, pinball loss, raw p10-p90 coverage, naive MAPE."""
+    out = []
+    end = df.target_date.max()
+    for k in range(folds, 0, -1):
+        lo, hi = end - pd.Timedelta(days=HOLDOUT_DAYS * k), end - pd.Timedelta(days=HOLDOUT_DAYS * (k - 1))
+        train, test = df[df.target_date <= lo], df[(df.target_date > lo) & (df.target_date <= hi)]
+        if len(train) < MIN_ROWS_FOR_LGBM or test.empty:
+            continue
+        y_log = np.log(test.price / test.anchor_price).to_numpy()
+        y = test.price.to_numpy()
+        naive = float(np.mean(np.abs(test.anchor_price.to_numpy() - y) / y))
+        for name, feats in feature_sets.items():
+            lrs = [_fit(train, feats, seed).predict_log_ratio(test) for seed in range(seeds)]
+            lr = np.mean(lrs, axis=0)
+            p50 = np.exp(lr[:, 1]) * test.anchor_price.to_numpy()
+            out.append(dict(features=name, fold_start=str(lo.date()), rows=len(test),
+                            mape_p50=float(np.mean(np.abs(p50 - y) / y)), mape_naive=naive,
+                            pinball=_pinball(lr, y_log),
+                            coverage_raw=float(np.mean((y_log >= lr[:, 0]) & (y_log <= lr[:, 2])))))
+    return pd.DataFrame(out)
 
 
 def train() -> int:

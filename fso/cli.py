@@ -18,9 +18,11 @@ def init_db():
 
 
 @app.command()
-def ingest(source: list[str] = typer.Option(None, help="bls_ap, bls_cpi, ams, open_meteo, eia (default: all)"),
-           full: bool = typer.Option(False, help="AMS: re-fetch all history (once, after adding items to catalog.py)"),
-           since: str = typer.Option(None, help="AMS: fetch from this date, YYYY-MM-DD (resume an interrupted --full)")):
+def ingest(source: list[str] = typer.Option(None, help="bls_ap, bls_cpi, bls_ppi, ams, ams_terminal, open_meteo, eia, kroger (default: all)"),
+           full: bool = typer.Option(False, help="AMS and terminal markets: re-fetch all history (once, after adding "
+                                                  "items to catalog.py)"),
+           since: str = typer.Option(None, help="AMS and terminal markets: fetch from this date, YYYY-MM-DD (resume an "
+                                                "interrupted --full)")):
     from fso.pipeline import ingest_all
     typer.echo(f"rows changed: {ingest_all(source, full_ams=full, ams_since=date.fromisoformat(since) if since else None)}")
 
@@ -29,6 +31,27 @@ def ingest(source: list[str] = typer.Option(None, help="bls_ap, bls_cpi, ams, op
 def train():
     from fso.model import train as _train
     typer.echo(f"model_run {_train()}")
+
+
+@app.command()
+def backtest(folds: int = typer.Option(4, help="test years, each scored by a model trained on the years before it"),
+             seeds: int = typer.Option(3, help="fits per test year, averaged"),
+             out: Path = typer.Option(None, help="also write the per-year results to this CSV")):
+    """Score the model with and without each optional group of inputs (features.OPTIONAL_GROUPS)."""
+    from fso import features as F
+    from fso.model import backtest as _bt
+    df = F.training_rows(F.load_frames())
+    sets = {"base": F.BASE_FEATURES}
+    for name, cols in F.OPTIONAL_GROUPS.items():
+        sets[f"base+{name}"] = F.BASE_FEATURES + cols
+    sets["kept (fso train)"] = F.FEATURES
+    res = _bt(df, sets, folds, seeds)
+    if out:
+        res.to_csv(out, index=False)
+    typer.echo(res.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+    typer.echo("\n== Mean over test years (lower is better, except coverage: 0.80 is the target)")
+    typer.echo(res.groupby("features", sort=False)[["mape_p50", "mape_naive", "pinball", "coverage_raw"]].mean()
+               .to_string(float_format=lambda v: f"{v:.4f}"))
 
 
 @app.command()
