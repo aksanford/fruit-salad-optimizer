@@ -27,12 +27,40 @@ COUNT_FIELDS = ("store_count", "number_of_stores", "stores", "number_of_ads", "n
 ORGANIC_FIELDS = ("organic", "organic_conventional", "production_method", "type")
 
 
+# If none of the exact names above is present, a field whose name contains one of these fragments is used.
+# MARS field names differ between reports and have changed over time; `fso ams-audit` prints what it found.
+FUZZY = {
+    UNIT_FIELDS: ("unit", "package", "pkg"),
+    AVG_FIELDS: ("wtd_avg", "weighted_avg", "avg_price", "average"),
+    LOW_FIELDS: ("price_min", "low_price", "min_price", "price_low"),
+    HIGH_FIELDS: ("price_max", "high_price", "max_price", "price_high"),
+    COUNT_FIELDS: ("store", "number_of_ads", "ad_count", "num_ads"),
+    VARIETY_FIELDS: ("variety",),
+    REGION_FIELDS: ("region",),
+    COMMODITY_FIELDS: ("commodity",),
+}
+
+
+def resolve_field(row: dict, names: tuple[str, ...]) -> str | None:
+    """Which key of `row` holds this kind of value: an exact candidate first, then a fuzzy match."""
+    for n in names:
+        if n in row:
+            return n
+    for frag in FUZZY.get(names, ()):
+        for k in row:
+            if frag in k.lower() and not k.startswith("_"):
+                return k
+    return None
+
+
 def _pick(row: dict, names: tuple[str, ...]):
     for n in names:
         v = row.get(n)
         if v not in (None, "", "N/A"):
             return v
-    return None
+    k = resolve_field(row, names)
+    v = row.get(k) if k else None
+    return None if v in (None, "", "N/A") else v
 
 
 def _num(v) -> float | None:
@@ -132,6 +160,9 @@ def parse_rows(rows: list[dict], price_type: str, slug: str, reasons: dict | Non
         region = catalog.AMS_REGION_NAMES.get(region_raw)
         if not region:
             drop("region_not_mapped", region_raw)
+            continue
+        if str(r.get("_section", "")).upper() == "REPORT HEADER":
+            drop("report_header")
             continue
         name = str(_pick(r, COMMODITY_FIELDS) or "")
         variety = str(_pick(r, VARIETY_FIELDS) or "")

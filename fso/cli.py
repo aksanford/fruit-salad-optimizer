@@ -116,9 +116,19 @@ def ams_audit(slug: str = "3324", days: int = 21):
     from datetime import timedelta
     from fso.ingest.ams import fetch_report, parse_rows
     rows = fetch_report(slug, date.today() - timedelta(days=days), date.today())
-    typer.echo(f"{len(rows)} raw rows. Fields of the first row:")
-    typer.echo(json.dumps(rows[0] if rows else {}, indent=2, default=str))
-    typer.echo("Sections: " + json.dumps(sorted({str(r.get('_section')) for r in rows})))
+    from fso.ingest import ams as A
+    typer.echo(f"{len(rows)} raw rows.")
+    for section in sorted({str(r.get("_section")) for r in rows}):
+        sec = [r for r in rows if str(r.get("_section")) == section]
+        first = {k: v for k, v in sec[0].items() if k != "report_narrative"}
+        typer.echo(f"\n== Section '{section}': {len(sec)} rows. First row:")
+        typer.echo(json.dumps(first, indent=2, default=str))
+        if section.upper() != "REPORT HEADER":
+            used = {kind: A.resolve_field(sec[0], names) for kind, names in [
+                ("date", A.DATE_FIELDS), ("region", A.REGION_FIELDS), ("commodity", A.COMMODITY_FIELDS),
+                ("variety", A.VARIETY_FIELDS), ("unit", A.UNIT_FIELDS), ("avg", A.AVG_FIELDS), ("low", A.LOW_FIELDS),
+                ("high", A.HIGH_FIELDS), ("count", A.COUNT_FIELDS), ("organic", A.ORGANIC_FIELDS)]}
+            typer.echo("Fields the parser will use: " + json.dumps(used))
     reasons: dict = {}
     parse_rows(rows, "retail_advertised", slug, reasons)
     for why, keys in sorted(reasons.items()):
