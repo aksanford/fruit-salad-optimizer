@@ -19,6 +19,27 @@ REGIONS = [
     ("AMS_SOUTHWEST", "AMS Southwest", "ams_region", "W"),
     ("AMS_NORTHWEST", "AMS Northwest", "ams_region", "W"),
 ]
+# USDA AMS terminal (wholesale) markets, each rolled up to its census region. Added to REGIONS below.
+# The three report slugs are the market's daily Fruit, Vegetables, and Onions and Potatoes reports
+# (found with `fso ams-reports --search terminal`). Discontinued markets are kept for their history.
+TERMINAL_MARKETS = {
+    # code: (name, census region, (fruit, vegetables, onions & potatoes))
+    "TM_ATLANTA": ("Atlanta terminal market", "S", ("2277", "2278", "2279")),
+    "TM_BALTIMORE": ("Baltimore terminal market", "S", ("2281", "2282", "2283")),
+    "TM_BOSTON": ("Boston terminal market", "NE", ("2285", "2286", "2287")),
+    "TM_CHICAGO": ("Chicago terminal market", "MW", ("2290", "2291", "2292")),
+    "TM_COLUMBIA": ("Columbia SC terminal market", "S", ("2294", "2295", "2296")),
+    "TM_DALLAS": ("Dallas terminal market (ended 2022)", "S", ("2298", "2299", "2300")),
+    "TM_DETROIT": ("Detroit terminal market", "MW", ("2302", "2303", "2304")),
+    "TM_LOS_ANGELES": ("Los Angeles terminal market", "W", ("2306", "2307", "2308")),
+    "TM_MIAMI": ("Miami terminal market", "S", ("2310", "2311", "2312")),
+    "TM_NEW_YORK": ("New York terminal market", "NE", ("2314", "2315", "2316")),
+    "TM_PHILADELPHIA": ("Philadelphia terminal market", "NE", ("2318", "2319", "2320")),
+    "TM_SAN_FRANCISCO": ("San Francisco terminal market (ended 2025)", "W", ("2322", "2323", "2324")),
+    "TM_SAINT_LOUIS": ("Saint Louis terminal market (ended 2017)", "MW", ("2326", "2327", "2328")),
+    "TM_ASHEVILLE": ("Asheville NC terminal market", "S", ("3913", "3914", "3915")),
+}
+REGIONS += [(code, name, "metro", census) for code, (name, census, _) in TERMINAL_MARKETS.items()]
 PREDICTION_REGIONS = ["US", "NE", "MW", "S", "W"]
 
 # BLS area codes for Average Price (AP) and CPI series.
@@ -60,6 +81,13 @@ class Commodity:
     ams: tuple[AmsMatch, ...] = ()        # how to find this commodity in AMS reports
     unit_lb: float = 1.0                  # pounds in one `unit` (12oz -> 0.75), to convert AMS per-lb prices
     growing_regions: tuple[str, ...] = field(default=())  # keys of WEATHER_LOCATIONS
+    # Terminal-market (wholesale) rows: which daily report holds the item (0 fruit, 1 vegetables, 2 onions and
+    # potatoes) and which commodity/variety names count. Matched like `ams`; prices stay per shipping package.
+    terminal_report: int | None = None
+    terminal: tuple[AmsMatch, ...] = ()
+    # BLS Producer Price Index for the item: what US growers were paid (national, monthly). Not set for
+    # bananas, which are imported and have no PPI.
+    ppi_series: str | None = None
 
 
 # Only produce that every data source covers: a current BLS Average Price series (the model's target) and USDA AMS
@@ -70,29 +98,36 @@ class Commodity:
 # Variety names below were read off the AMS National Retail Report (FVWRETAIL) of 2026-12-04.
 COMMODITIES = [
     Commodity("bananas", "Bananas", "fruit", "lb", "711211", ams=(AmsMatch("BANANAS"),),
+              terminal_report=0, terminal=(AmsMatch("BANANAS", ("N/A",)),),
               growing_regions=("guayaquil_ec", "san_pedro_sula_hn")),
     Commodity("oranges_navel", "Oranges, navel", "fruit", "lb", "711311",
-              ams=(AmsMatch("ORANGES", ("NAVEL",)),), growing_regions=("fresno_ca",)),
+              ams=(AmsMatch("ORANGES", ("NAVEL",)),), growing_regions=("fresno_ca",),
+              ppi_series="WPU01110106", terminal_report=0, terminal=(AmsMatch("ORANGES", ("NAVEL",)),)),
     Commodity("lemons", "Lemons", "fruit", "lb", "711412", ams=(AmsMatch("LEMONS"),),
-              growing_regions=("oxnard_ca",)),
+              growing_regions=("oxnard_ca",), ppi_series="WPU01110104", terminal_report=0, terminal=(AmsMatch("LEMONS"),)),
     # BLS prices all grapefruit (red and white) per lb; AMS lists them as varieties of one commodity.
     Commodity("grapefruit", "Grapefruit", "fruit", "lb", "711411", ams=(AmsMatch("GRAPEFRUIT"),),
-              growing_regions=("fort_pierce_fl", "mcallen_tx")),
+              growing_regions=("fort_pierce_fl", "mcallen_tx"), ppi_series="WPU01110101", terminal_report=0, terminal=(AmsMatch("GRAPEFRUIT"),)),
     Commodity("strawberries", "Strawberries", "fruit", "12oz", "711415", ams=(AmsMatch("STRAWBERRIES"),),
-              unit_lb=0.75, growing_regions=("salinas_ca", "oxnard_ca", "plant_city_fl")),
+              unit_lb=0.75, growing_regions=("salinas_ca", "oxnard_ca", "plant_city_fl"),
+              ppi_series="WPU01110222", terminal_report=0, terminal=(AmsMatch("STRAWBERRIES"),)),
     # BLS "white potatoes" covers russet and round white; it excludes red, yellow and fingerling.
     Commodity("potatoes_white", "Potatoes, white", "vegetable", "lb", "712112",
-              ams=(AmsMatch("POTATOES", ("RUSSET", "ROUND WHITE")),), growing_regions=("idaho_falls_id",)),
+              ams=(AmsMatch("POTATOES", ("RUSSET", "ROUND WHITE")),), growing_regions=("idaho_falls_id",),
+              ppi_series="WPU011306", terminal_report=2, terminal=(AmsMatch("POTATOES", ("RUSSET", "ROUND WHITE")),)),
     Commodity("lettuce_iceberg", "Lettuce, iceberg", "vegetable", "lb", "712211",
               ams=(AmsMatch("LETTUCE", ("ICEBERG",)), AmsMatch("LETTUCE, ICEBERG")),
-              growing_regions=("salinas_ca", "yuma_az")),
+              growing_regions=("salinas_ca", "yuma_az"), ppi_series="WPU01130215", terminal_report=1, terminal=(AmsMatch("LETTUCE, ICEBERG"),)),
     # Whole heads only. Romaine hearts are a different product (dearer per lb) and come in count packs.
     Commodity("lettuce_romaine", "Lettuce, romaine", "vegetable", "lb", "FL2101",
               ams=(AmsMatch("LETTUCE", ("ROMAINE",)), AmsMatch("LETTUCE, ROMAINE", ("",))),
-              growing_regions=("salinas_ca", "yuma_az")),
+              growing_regions=("salinas_ca", "yuma_az"),
+              ppi_series="WPU01130215", terminal_report=1, terminal=(AmsMatch("LETTUCE, ROMAINE", ("N/A",)),)),
     # Field-grown slicing tomatoes; AMS calls these "vine ripes" (greenhouse and cluster types excluded).
     Commodity("tomatoes_field", "Tomatoes, field grown", "vegetable", "lb", "712311",
-              ams=(AmsMatch("TOMATOES", ("VINE RIPES",)),), growing_regions=("immokalee_fl", "culiacan_mx")),
+              ams=(AmsMatch("TOMATOES", ("VINE RIPES",)),), growing_regions=("immokalee_fl", "culiacan_mx"),
+              # wholesale: field-grown round tomatoes, picked green or vine ripe (greenhouse rows are dropped)
+              ppi_series="WPU01130217", terminal_report=1, terminal=(AmsMatch("TOMATOES", ("VINE RIPES", "MATURE GREENS")),)),
 ]
 COMMODITY_BY_SLUG = {c.slug: c for c in COMMODITIES}
 
@@ -129,5 +164,51 @@ EIA_DIESEL_SERIES = {
 
 # AMS report slugs to ingest. 3324 = National Retail Report - Specialty Crops (weekly advertised prices).
 # Terminal-market (wholesale) reports are per city; find slugs with `fso ams-reports --search terminal`
-# and add them here as (slug, price_type).
+# and add them here as (slug, price_type). Terminal markets have their own ingester (TERMINAL_MARKETS above).
 AMS_REPORTS = [("3324", "retail_advertised")]
+
+# Kroger shelf prices (fso.ingest.kroger): the stores nearest each ZIP code are sampled every day. Kroger's banners
+# cover the South, Midwest and West; it has almost no stores in the Northeast, so that region gets no shelf check.
+KROGER_ZIPS = {
+    "W": ["90012", "92101", "80202", "85004", "97201", "98101", "84101", "89101"],
+    "MW": ["45202", "43215", "46204", "60601", "53202", "67202", "48226", "63101"],
+    "S": ["30303", "77002", "75201", "37203", "40202", "28202", "23219", "38103"],
+}
+KROGER_STORES_PER_ZIP = 2
+STATE_REGION = {
+    **dict.fromkeys(["CT", "ME", "MA", "NH", "RI", "VT", "NJ", "NY", "PA"], "NE"),
+    **dict.fromkeys(["IL", "IN", "MI", "OH", "WI", "IA", "KS", "MN", "MO", "NE", "ND", "SD"], "MW"),
+    **dict.fromkeys(["DE", "DC", "FL", "GA", "MD", "NC", "SC", "VA", "WV", "AL", "KY", "MS", "TN", "AR", "LA",
+                     "OK", "TX"], "S"),
+    **dict.fromkeys(["AZ", "CO", "ID", "MT", "NV", "NM", "UT", "WY", "AK", "CA", "HI", "OR", "WA"], "W"),
+}
+
+
+@dataclass(frozen=True)
+class KrogerMatch:
+    """How to find an item in Kroger's product search: the search term, a pattern the description must match,
+    and one it must not (organic, other varieties, processed products). Only prices that convert exactly to the
+    item's BLS unit are kept: sold by the pound, or a package with its weight on it. Items sold only by the each
+    (iceberg and romaine heads) can't be converted, so lettuce is not collected. When an item is not sold loose,
+    the package closest to `pack_lb` pounds is used (the common size, so the price is comparable between stores)."""
+    term: str
+    include: str
+    exclude: str
+    pack_lb: float = 1.0
+
+
+_NOT_FRESH = (r"organic|smoothie|dried|freeze|chips|juice|trail|protein|tray|salad|shredded|chopped|cup|snack|bread"
+              r"|no sugar|greenhouse|hothouse")
+KROGER_MATCH = {
+    "bananas": KrogerMatch("bananas", r"\bbananas?\b", _NOT_FRESH + r"|plantain|burro|manzano|red banana|baby|pepper|leaves"),
+    "oranges_navel": KrogerMatch("navel oranges", r"\bnavel", _NOT_FRESH + r"|cara|heirloom|blood|red navel|sugar gem",
+                                 pack_lb=4),
+    "lemons": KrogerMatch("lemons", r"\blemons?\b", _NOT_FRESH + r"|meyer", pack_lb=2),
+    "grapefruit": KrogerMatch("grapefruit", r"grapefruit", _NOT_FRESH + r"|pummelo|sections", pack_lb=5),
+    "strawberries": KrogerMatch("strawberries", r"strawberr",
+                                _NOT_FRESH + r"|chocolate|yogurt|banana|sweetest batch|dreamberry|jam"),
+    "potatoes_white": KrogerMatch("russet potatoes", r"russet|white potato",
+                                  _NOT_FRESH + r"|microwave|seasoned|mashed|fries|tots|wrapped|sweet", pack_lb=5),
+    "tomatoes_field": KrogerMatch("tomatoes", r"\bred tomato|vine ripe tomato|beefsteak",
+                                  _NOT_FRESH + r"|on the vine|campari|cherry|grape|roma"),
+}

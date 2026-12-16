@@ -17,11 +17,23 @@ CPI_PUBLICATION_LAG = pd.Timedelta(days=30)
 # anchors 1-3 months back. Anything older than this is a gap (seasonal item off the shelf, or a series BLS
 # discontinued) and is not used as an anchor: predicting from a 2017 price is worse than predicting nothing.
 MAX_ANCHOR_AGE_DAYS = 100
-FEATURES = [
+# The inputs the model was trained on before wholesale prices were ingested (`wholesale_trend` was always empty).
+# Models saved before v0.4 have no feature list of their own and use this one.
+LEGACY_FEATURES = [
     "commodity_code", "region_code_n", "gap_days", "doy_sin", "doy_cos", "log_anchor",
     "anchor_vs_last_year", "adv_ratio", "adv_trend", "wholesale_trend", "cpi_fv_yoy", "cpi_food_yoy",
     "diesel_yoy", "wx_precip_60d", "wx_heat_days_60d", "wx_frost_days_60d",
 ]
+BASE_FEATURES = [f for f in LEGACY_FEATURES if f != "wholesale_trend"]
+# Optional groups of inputs. A group is used (listed in KEPT_GROUPS) only if the rolling backtest
+# (`fso backtest`) shows it helps; docs/methodology.md, section 2, has the results. `FEATURES` is what
+# `fso train` uses.
+WHOLESALE_FEATURES = ["wholesale_since_anchor", "wholesale_trend"]
+PPI_FEATURES = ["ppi_1m", "ppi_since_anchor"]
+OPTIONAL_GROUPS = {"wholesale": WHOLESALE_FEATURES, "ppi": PPI_FEATURES}
+KEPT_GROUPS = ["wholesale"]
+FEATURES = BASE_FEATURES + [f for g in KEPT_GROUPS for f in OPTIONAL_GROUPS[g]]
+MAX_WHOLESALE_GAP_DAYS = 28        # a series key quoted again after a longer pause starts a new chain
 
 
 def load_frames() -> dict[str, pd.DataFrame]:
@@ -78,7 +90,8 @@ def _rollup(prices: pd.DataFrame, price_type: str) -> pd.DataFrame:
     p = advertised_rows(prices) if price_type == "retail_advertised" else prices[prices.price_type == price_type].copy()
     if p.empty:
         return pd.DataFrame(columns=["commodity_id", "region_code", "obs_date", "price"])
-    p["region_code"] = np.where(p.region_code.str.startswith("AMS_"), p.parent_code, p.region_code)
+    # AMS ad regions and terminal markets roll up to their census region
+    p["region_code"] = np.where(p.region_code.isin(catalog.PREDICTION_REGIONS), p.region_code, p.parent_code)
     p["obs_date"] = p.obs_date.dt.to_period("W").dt.end_time.dt.normalize()
     # a national row for every week = mean of whatever regions reported (AMS's own NATIONAL rows count too)
     nat = p.assign(region_code="US")
@@ -110,6 +123,83 @@ def _trend_frame(weekly: pd.DataFrame, name: str) -> pd.DataFrame:
     prev = w.groupby(["commodity_id", "region_code"])[f"{name}_4w"].shift(4)
     w[f"{name}_trend"] = np.log(w[f"{name}_4w"] / prev)
     return w.drop(columns="price")
+
+
+def wholesale_index(prices: pd.DataFrame) -> pd.DataFrame:
+    """Weekly log price index of terminal-market wholesale prices per commodity and census region (+ US).
+
+    Each market quotes many series of one item (variety, package, size, origin), and which ones are quoted
+    changes with the season. Averaging raw prices would turn a change in that mix into a fake price move, so the
+    index is chained: every week, each series' log change since its previous quote (at most 4 weeks earlier) is
+    taken, the median change across all series of that commodity in the region is the region's change for the
+    week, and the index is the running sum of those changes. The level of the index means nothing; only
+    differences between two dates are used (a difference of 0.1 is about a 10% rise).
+    Returns commodity_id, region_code, obs_date, whl_idx.
+    """
+    cols = ["commodity_id", "region_code", "obs_date", "whl_idx"]
+    w = prices[prices.price_type == "wholesale"]
+    if w.empty:
+        return pd.DataFrame(columns=cols)
+    w = w[w.price > 0].sort_values("obs_date")
+    g = w.groupby(["commodity_id", "region_code", "variant"])
+    gap = (w.obs_date - g.obs_date.shift()).dt.days
+    w = w.assign(d=np.log(w.price) - np.log(g.price.shift()))
+    w = w[gap.between(1, MAX_WHOLESALE_GAP_DAYS)]
+    w = w.assign(census=w.parent_code)
+    parts = [w.assign(region_code=w.census), w.assign(region_code="US")]
+    d = pd.concat(parts).groupby(["commodity_id", "region_code", "obs_date"], as_index=False).d.median()
+    d = d.sort_values("obs_date")
+    d["whl_idx"] = d.groupby(["commodity_id", "region_code"]).d.cumsum()
+    return d[cols]
+
+
+def _wholesale_features(df: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
+    """wholesale_since_anchor: how far wholesale prices have moved between the BLS anchor month and the last two
+    weeks before the target date (log ratio). Retail follows wholesale with a lag, so this is the move that has
+    not reached the shelf average yet. wholesale_trend: the latest 4 weeks against the 4 weeks before them."""
+    idx = wholesale_index(prices)
+    if idx.empty:
+        for c in WHOLESALE_FEATURES:
+            df[c] = np.nan
+        return df
+    idx = idx.sort_values("obs_date")
+    g = idx.groupby(["commodity_id", "region_code"]).whl_idx
+    idx["whl_2w"] = g.transform(lambda s: s.rolling(2, min_periods=1).mean())
+    idx["whl_4w"] = g.transform(lambda s: s.rolling(4, min_periods=2).mean())
+    idx["whl_trend"] = idx.whl_4w - idx.groupby(["commodity_id", "region_code"]).whl_4w.shift(4)
+    by = ["commodity_id", "region_code"]
+    df = _asof(df, idx[by + ["obs_date", "whl_2w", "whl_trend"]], "target_date", by, ["whl_2w", "whl_trend"], 21)
+    # the anchor is a monthly average dated the 15th: compare with the 4 weeks to the end of that month
+    df["anchor_month_end"] = df.anchor_date + pd.Timedelta(days=16)
+    df = _asof(df, idx[by + ["obs_date", "whl_4w"]].rename(columns={"whl_4w": "whl_anchor"}), "anchor_month_end",
+               by, ["whl_anchor"], 21)
+    df["wholesale_since_anchor"] = df.whl_2w - df.whl_anchor
+    df["wholesale_trend"] = df.whl_trend
+    return df.drop(columns=["whl_2w", "whl_trend", "whl_anchor", "anchor_month_end"])
+
+
+def _ppi_features(df: pd.DataFrame, cov: pd.DataFrame, commodities: pd.DataFrame) -> pd.DataFrame:
+    """The item's Producer Price Index (national): its latest monthly change, and its change since the anchor
+    month, using only months published before the target date (BLS releases a month about 2 weeks after it
+    ends, the same lag as the CPI)."""
+    p = cov[cov.series_code.str.startswith("PPI:")]
+    if p.empty:
+        for c in PPI_FEATURES:
+            df[c] = np.nan
+        return df
+    slug_to_id = dict(zip(commodities.slug, commodities.commodity_id))
+    p = p.assign(commodity_id=p.series_code.str.split(":").str[1].map(slug_to_id)).dropna(subset=["commodity_id"])
+    p = p.assign(commodity_id=p.commodity_id.astype(int)).sort_values("obs_date")
+    p["ppi_1m"] = np.log(p.value / p.groupby("commodity_id").value.shift(1))
+    p["log_ppi"] = np.log(p.value)
+    by = ["commodity_id"]
+    df["ppi_date"] = df.target_date - CPI_PUBLICATION_LAG
+    df = _asof(df, p[by + ["obs_date", "ppi_1m", "log_ppi"]], "ppi_date", by, ["ppi_1m", "log_ppi"], 70)
+    df["anchor_next"] = df.anchor_date + pd.Timedelta(days=1)
+    df = _asof(df, p[by + ["obs_date", "log_ppi"]].rename(columns={"log_ppi": "ppi_anchor"}), "anchor_next", by,
+               ["ppi_anchor"], 20)
+    df["ppi_since_anchor"] = df.log_ppi - df.ppi_anchor
+    return df.drop(columns=["ppi_date", "log_ppi", "anchor_next", "ppi_anchor"])
 
 
 def _cov_yoy(cov: pd.DataFrame, code: str, periods: int, name: str) -> pd.DataFrame:
@@ -164,8 +254,8 @@ def build_features(rows: pd.DataFrame, frames: dict[str, pd.DataFrame]) -> pd.Da
     adv = _trend_frame(_rollup(prices, "retail_advertised"), "adv")
     df = _asof(df, adv, "target_date", ["commodity_id", "region_code"], ["adv_4w", "adv_trend"], 21)
     df["adv_ratio"] = np.log(df.adv_4w / df.anchor_price)
-    whl = _trend_frame(_rollup(prices, "wholesale"), "wholesale")
-    df = _asof(df, whl, "target_date", ["commodity_id", "region_code"], ["wholesale_trend"], 21)
+    df = _wholesale_features(df, prices)
+    df = _ppi_features(df, cov, commodities)
 
     df["cpi_date"] = df.target_date - CPI_PUBLICATION_LAG
     df = _asof(df, _cov_yoy(cov, "CPI_FV", 12, "cpi_fv_yoy"), "cpi_date", ["region_code"], ["cpi_fv_yoy"], 70)
@@ -173,7 +263,7 @@ def build_features(rows: pd.DataFrame, frames: dict[str, pd.DataFrame]) -> pd.Da
     df = _asof(df, _cov_yoy(cov, "DIESEL", 52, "diesel_yoy"), "target_date", ["region_code"], ["diesel_yoy"], 21)
     df = _asof(df, _weather(cov, commodities), "target_date", ["commodity_id"],
                ["wx_precip_60d", "wx_heat_days_60d", "wx_frost_days_60d"], 10)
-    for f in FEATURES:
+    for f in dict.fromkeys(LEGACY_FEATURES + FEATURES + [f for g in OPTIONAL_GROUPS.values() for f in g]):
         df[f] = pd.to_numeric(df[f], errors="coerce").astype(float)
     return df.sort_values(["commodity_id", "region_code", "target_date"]).reset_index(drop=True)
 

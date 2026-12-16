@@ -1,0 +1,61 @@
+# Runs the same job as the Docker worker (`fso daily`), against a hosted Postgres instead of the local one.
+# Setup steps are in docs/deploy.md. Until the DATABASE_URL secret exists, every run skips itself.
+name: daily
+
+on:
+  schedule:
+    - cron: "0 14 * * *"     # ~9-10am US Eastern, after BLS 8:30 ET releases (settings.schedule_hour_utc)
+    - cron: "0 22 * * *"     # evening run to catch late AMS reports
+    - cron: "0 16 * * 0"     # Sunday: full retrain
+  workflow_dispatch:
+    inputs:
+      retrain:
+        description: "Retrain the model"
+        type: boolean
+        default: false
+
+concurrency:
+  group: daily              # never two runs writing to the database at once
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
+      AMS_API_KEY: ${{ secrets.AMS_API_KEY }}
+      EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+      KROGER_CLIENT_ID: ${{ secrets.KROGER_CLIENT_ID }}
+      KROGER_CLIENT_SECRET: ${{ secrets.KROGER_CLIENT_SECRET }}
+    steps:
+      - name: Skip until the database is set up
+        id: check
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "DATABASE_URL secret not set; see docs/deploy.md. Skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.skip != 'true'
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.skip != 'true'
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install .
+        if: steps.check.outputs.skip != 'true'
+      - run: fso init-db
+        if: steps.check.outputs.skip != 'true'
+      - name: Ingest, retrain on Sundays or when asked, predict
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          if [ "${{ github.event.schedule }}" = "0 16 * * 0" ] || [ "${{ inputs.retrain }}" = "true" ]; then
+            fso daily --retrain
+          else
+            fso daily
+          fi
+      - name: Data health report
+        if: always() && steps.check.outputs.skip != 'true'
+        run: fso diagnose | head -60 >> "$GITHUB_STEP_SUMMARY"

@@ -12,11 +12,14 @@ class Settings(BaseSettings):
     bls_api_key: str | None = None        # https://data.bls.gov/registrationEngine/
     ams_api_key: str | None = None        # MyMarketNews profile -> API key
     eia_api_key: str | None = None        # https://www.eia.gov/opendata/register.php
+    kroger_client_id: str | None = None   # https://developer.kroger.com (Production app, scope product.compact)
+    kroger_client_secret: str | None = None
 
     bls_url: str = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
     ams_url: str = "https://marsapi.ams.usda.gov/services/v1.2/reports"
     weather_url: str = "https://archive-api.open-meteo.com/v1/archive"
     eia_url: str = "https://api.eia.gov/v2/petroleum/pri/gnd/data/"
+    kroger_api_base: str = "https://api.kroger.com/v1"
 
     http_timeout: float = 60.0
     history_years: int = 10               # how far back the first backfill goes

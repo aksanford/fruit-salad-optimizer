@@ -1,0 +1,69 @@
+# Running the daily job on GitHub Actions
+
+The Docker `worker` runs `fso daily` twice a day on your laptop, so it only runs while the laptop is on.
+`.github/workflows/daily.yml` runs the same job on GitHub's servers instead, against a hosted Postgres
+database. The repository is public, so Actions minutes are free. Nothing here has been set up yet. Until the
+`DATABASE_URL` secret exists, the workflow starts, says it is skipping, and stops.
+
+## What you need to do (about 20 minutes)
+
+### 1. Create a hosted Postgres database
+
+Either of these free tiers works. The database is about 290 MB today (mostly the 10 years of USDA prices).
+Each weekly retrain adds about 2 MB of saved model, so you'll want to delete old `model_run` rows now and then.
+
+- **Neon** (https://neon.tech): free tier, 0.5 GB. Create a project, pick a US region, Postgres 16.
+- **Supabase** (https://supabase.com): free tier, 500 MB. Create a project, then Settings > Database.
+
+Copy the connection string. It looks like `postgresql://user:password@host/dbname?sslmode=require`. Change
+the start to `postgresql+psycopg://` (that tells SQLAlchemy which driver to use). On Supabase, use the
+"Session pooler" string, because GitHub runners can't reach its IPv6-only direct address.
+
+### 2. Copy your local database into it
+
+This keeps the 10-year history, so nothing needs to be backfilled again. Run these in PowerShell from the repo
+folder with Docker running. Put your connection string in place of `<url>`, in its plain `postgresql://` form,
+without `+psycopg`.
+
+```powershell
+docker compose exec -T db pg_dump -U fso -Fc -f /tmp/fso.dump fso
+```
+```powershell
+docker compose cp db:/tmp/fso.dump fso.dump
+```
+```powershell
+docker run --rm -v "${PWD}:/work" postgres:16 pg_restore --no-owner --no-privileges -d "<url>" /work/fso.dump
+```
+
+Then delete `fso.dump` (`exports/` and `.env` are git-ignored, but this file isn't, so don't commit it). It holds no keys, but there's no reason to keep it around.
+
+### 3. Add the repository secrets
+
+In GitHub, open the repository's Settings > Secrets and variables > Actions > New repository secret, and add:
+
+| Secret | Value |
+|---|---|
+| `DATABASE_URL` | the `postgresql+psycopg://...` string from step 1 |
+| `BLS_API_KEY`, `AMS_API_KEY`, `EIA_API_KEY` | the same values as in your `.env` |
+| `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` | the same values as in your `.env` |
+
+Secrets are never shown in logs, and pull requests from forks can't read them.
+
+### 4. Test it
+
+Open Actions > daily > Run workflow. The run's summary page shows the `fso diagnose` report. Once it works, stop
+the local worker so the two don't both write to the database (`docker compose stop worker`). You can also point
+your local `.env` `DATABASE_URL` at the hosted database, so `fso show` and the API read the same data.
+
+## What the workflow does
+
+- 14:00 and 22:00 UTC every day: `fso daily`, which ingests every source, writes predictions if anything changed,
+  and collects the day's Kroger prices.
+- 16:00 UTC on Sundays: `fso daily --retrain`.
+- Runs never overlap (a `concurrency` group), and a failing source doesn't stop the others, just as in the worker.
+- `tests.yml` runs `pytest` on every pull request and on pushes to main.
+
+## Not covered
+
+The API (`fso serve`) still runs only on your laptop. Hosting it (for example on Fly.io or Render, pointed at
+the same `DATABASE_URL`) is a separate step, and is only needed once someone other than you uses the app.

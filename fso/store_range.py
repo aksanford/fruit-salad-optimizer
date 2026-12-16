@@ -35,6 +35,10 @@ from scipy.special import ndtr
 from fso.features import advertised_rows
 
 MIN_SHELF_FOR_CALIBRATION = 30
+# Shelf-price sources that come from a single chain. A chain prices most stores alike (Kroger's 4 lb bag of navel
+# oranges was $5.00 in 38 of 44 stores sampled), so its prices say where that chain sits in the range, not how
+# widely all stores spread. They are reported by `chain_check` and never rescale the range.
+SINGLE_CHAIN_SOURCES = ("kroger",)
 TARGET_COVERAGE = 0.8
 Z80 = 1.2816                                   # 90th percentile of the standard normal
 WINDOWS_YEARS = (1, 2, 3, None)                # None = all history
@@ -58,6 +62,7 @@ class StoreSpread:
     window_years: int | None = None
     scale: float = 1.0                                   # k, from shelf-price calibration
     calibration: dict = field(default_factory=dict)
+    chain_check: dict = field(default_factory=dict)       # Kroger prices against the range (no rescaling)
 
     def get(self, commodity_id: int) -> tuple[float, float]:
         down, up = self.by_commodity.get(int(commodity_id), self.pooled)
@@ -186,3 +191,29 @@ def calibrate(shelf: pd.DataFrame, spread: StoreSpread) -> StoreSpread:
     spread.calibration = {"shelf_prices": int(len(shelf)), "verified": True, "coverage_before": round(before, 3),
                           "scale": k, "coverage_after": round(coverage(k), 3)}
     return spread
+
+
+def chain_check(shelf: pd.DataFrame, spread: StoreSpread, names: dict | None = None) -> dict:
+    """How one chain's shelf prices sit in the normal range: the share inside it, below and above it, and each
+    price's percentile among stores. Overall and per item and pack. shelf: commodity_id, variant ('store|pack'),
+    obs_date, price, p10, p50, p90."""
+    if shelf.empty:
+        return {"shelf_prices": 0, "note": "no Kroger prices yet (fso ingest --source kroger)"}
+    names = names or {}
+    lo, hi = band(shelf.p10.to_numpy(), shelf.p50.to_numpy(), shelf.p90.to_numpy(),
+                  *np.array([spread.get(c) for c in shelf.commodity_id]).T)
+    price = shelf.price.to_numpy()
+    s_down = np.maximum(np.log(shelf.p50.to_numpy() / lo), 1e-9) / Z80
+    s_up = np.maximum(np.log(hi / shelf.p50.to_numpy()), 1e-9) / Z80
+    z = np.log(price / shelf.p50.to_numpy())
+    pct = ndtr(np.where(z < 0, z / s_down, z / s_up)) * 100
+    d = shelf.assign(inside=(price >= lo) & (price <= hi), below=price < lo, above=price > hi, pct=pct,
+                     item=[names.get(c, c) for c in shelf.commodity_id], pack=shelf.variant.str.split("|").str[-1])
+
+    def summary(g: pd.DataFrame) -> dict:
+        return {"prices": int(len(g)), "inside": round(float(g.inside.mean()), 3),
+                "below": round(float(g.below.mean()), 3), "above": round(float(g.above.mean()), 3),
+                "median_percentile": round(float(g.pct.median()))}
+
+    return {**summary(d), "stores": int(d.variant.str.split("|").str[0].nunique()), "days": int(d.obs_date.nunique()),
+            "by_item": {f"{i} ({p})": summary(g) for (i, p), g in d.groupby(["item", "pack"])}}

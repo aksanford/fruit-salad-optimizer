@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from fso import model
 from fso.db import tx
-from fso.ingest import ams, bls, eia, weather
+from fso.ingest import ams, bls, eia, kroger, terminal, weather
 from fso.ingest.base import run_source
 
 log = logging.getLogger("fso.pipeline")
@@ -15,14 +15,18 @@ log = logging.getLogger("fso.pipeline")
 SOURCES = {
     "bls_ap": bls.ingest_prices,
     "bls_cpi": bls.ingest_cpi,
+    "bls_ppi": bls.ingest_ppi,
     "ams": ams.ingest,
+    "ams_terminal": terminal.ingest,
     "open_meteo": weather.ingest,
     "eia": eia.ingest,
+    "kroger": kroger.ingest,
 }
 
 
 def ingest_all(only: list[str] | None = None, full_ams: bool = False, ams_since: date | None = None) -> int:
-    fns = {**SOURCES, "ams": partial(ams.ingest, full=full_ams, since=ams_since)}
+    fns = {**SOURCES, "ams": partial(ams.ingest, full=full_ams, since=ams_since),
+           "ams_terminal": partial(terminal.ingest, full=full_ams, since=ams_since)}
     return sum(run_source(name, fn) for name, fn in fns.items() if not only or name in only)
 
 
