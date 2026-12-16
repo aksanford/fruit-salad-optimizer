@@ -8,7 +8,9 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import text
 
+from fso import catalog
 from fso import features as F
+from fso import seasonal as SE
 from fso import store_range as SR
 from fso.db import tx
 
@@ -25,6 +27,7 @@ class Bundle:
     naive_q: dict = field(default_factory=dict)  # quantile -> log-ratio offset (naive fallback)
     band_scale: float = 1.0                     # conformal widening so p10-p90 really covers ~80%
     store: SR.StoreSpread = field(default_factory=SR.StoreSpread)  # how far one store sits from the average
+    seasonal: SE.Seasonal = field(default_factory=SE.Seasonal)     # how "usual" for the time of year is measured
 
     def predict_log_ratio(self, X: pd.DataFrame) -> np.ndarray:
         if self.kind == "naive":
@@ -104,6 +107,8 @@ def train() -> int:
     spreads = SR.ad_spreads(frames["prices"])
     years, metrics["store_spread_holdout"] = SR.choose_window(spreads)
     bundle.store = SR.calibrate(_shelf_with_predictions(frames, bundle), SR.estimate(spreads, years))
+    bundle.seasonal = SE.choose_window(_real_prices(frames))
+    metrics["vs_usual"] = bundle.seasonal.report
     metrics["store_spread"] = {"window_years": years or "all", "pooled_down": round(bundle.store.pooled[0], 4),
                                "pooled_up": round(bundle.store.pooled[1], 4),
                                "by_commodity": {slug_of.get(c, c): {"down": round(d, 4), "up": round(u, 4),
@@ -116,6 +121,11 @@ def train() -> int:
                                     VALUES (:k, :n, CAST(:m AS JSONB), :a) RETURNING id"""),
                             dict(k=bundle.kind, n=len(df), m=pd.Series(metrics).to_json(),
                                  a=pickle.dumps(bundle))).scalar()
+
+
+def _real_prices(frames: dict) -> pd.DataFrame:
+    retail = F.retail_series(frames["prices"])
+    return SE.real_prices(retail[retail.region_code.isin(catalog.PREDICTION_REGIONS)], frames["cov"])
 
 
 def _shelf_with_predictions(frames: dict, bundle: Bundle) -> pd.DataFrame:
@@ -153,20 +163,25 @@ def predict(target: date | None = None) -> int:
         return 0
     band = np.exp(bundle.predict_log_ratio(df)) * df.anchor_price.to_numpy()[:, None]
     store = getattr(bundle, "store", SR.StoreSpread())
+    usual = SE.usual_levels(_real_prices(frames), df[["commodity_id", "region_code", "target_date"]],
+                            getattr(bundle, "seasonal", SE.Seasonal()))
+    opt = lambda v, nd=4: None if pd.isna(v) else round(float(v), nd)
     with tx() as conn:
-        for (_, r), (p10, p50, p90) in zip(df.iterrows(), band):
+        for (_, r), (p10, p50, p90), u in zip(df.iterrows(), band, usual.itertuples()):
             lo, hi = SR.band(p10, p50, p90, *store.get(r.commodity_id))
             conn.execute(text("""
                 INSERT INTO prediction (model_run_id, commodity_id, region_code, target_date, anchor_date,
-                                        p10, p50, p90, store_low, store_high)
-                VALUES (:m, :c, :r, :d, :a, :p10, :p50, :p90, :lo, :hi)
+                                        p10, p50, p90, store_low, store_high, usual, usual_sigma, usual_years)
+                VALUES (:m, :c, :r, :d, :a, :p10, :p50, :p90, :lo, :hi, :u, :us, :uy)
                 ON CONFLICT (commodity_id, region_code, target_date) DO UPDATE
                 SET model_run_id = EXCLUDED.model_run_id, anchor_date = EXCLUDED.anchor_date, p10 = EXCLUDED.p10,
                     p50 = EXCLUDED.p50, p90 = EXCLUDED.p90, store_low = EXCLUDED.store_low,
-                    store_high = EXCLUDED.store_high, created_at = now()"""),
+                    store_high = EXCLUDED.store_high, usual = EXCLUDED.usual, usual_sigma = EXCLUDED.usual_sigma,
+                    usual_years = EXCLUDED.usual_years, created_at = now()"""),
                 dict(m=run_id, c=int(r.commodity_id), r=r.region_code, d=target_ts.date(), a=r.anchor_date.date(),
                      p10=round(float(p10), 4), p50=round(float(p50), 4), p90=round(float(p90), 4),
-                     lo=round(float(lo), 4), hi=round(float(hi), 4)))
+                     lo=round(float(lo), 4), hi=round(float(hi), 4), u=opt(u.usual), us=opt(u.usual_sigma),
+                     uy=int(u.usual_years)))
     return len(df)
 
 

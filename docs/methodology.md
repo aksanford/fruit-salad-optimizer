@@ -6,14 +6,32 @@ data the model did not see.
 
 ## 1. What the app answers
 
-You stand in a store and see bananas at $0.69/lb. The app answers two questions:
+You stand in a store and see bananas at $0.69/lb. The app answers:
 
-1. **What do bananas cost on average around here right now?** This is the *fair price*.
-2. **Is $0.69 a normal price for one store, or unusually high or low?** For this we use the *normal range*.
+1. **What do bananas cost on average around here right now?** This is the *fair price* (sections 2 and 3).
+2. **Is this store overcharging me?** Is $0.69 a normal price for one store, or unusually high or low? For this
+   we use the *normal range* and the store percentile (section 4).
+3. **Are bananas pricey right now, at every store?** Today's fair price compared with what bananas usually cost
+   at this time of year, after inflation (section 5).
+4. **Which items are the best buys here today?** Given the prices at one store, the five best-value items: the
+   "fruit salad optimizer" (section 6).
 
-These are different questions. Question 1 is about an average across thousands of stores, which we can know
-quite precisely. Question 2 is about how much one store differs from another, and the gap between stores is
-much larger than our uncertainty about the average.
+Questions 2 and 3 lead to different decisions. If the store is dear, go to another store. If the item is dear
+everywhere, skip it or swap it for something else.
+
+Question 1 is about an average across thousands of stores, which we can know quite precisely. Question 2 is
+about how much one store differs from another, and the gap between stores is much larger than our uncertainty
+about the average.
+
+**Which items.** Only produce that every data source covers: a current BLS average price (the model's target)
+and USDA advertised prices (its weekly signal). In December 2026 that is nine items. The fruit are bananas,
+navel oranges, lemons, grapefruit and strawberries. The vegetables are white potatoes, iceberg lettuce, romaine
+lettuce and field-grown tomatoes. BLS has stopped publishing Red Delicious apples (2017), Anjou pears and
+cherries (2019), sweet peppers, peaches and broccoli (2020), and Thompson grapes (2021), so they are left out
+even though USDA still reports their ads. Several of the nine are current nationally but not in every region.
+Bananas, lemons and potatoes are current everywhere, but strawberries, iceberg, romaine and grapefruit are mostly
+national only. Where a region's series has ended, the app uses the national figures and says so in the `region`
+field. `fso diagnose` lists every series and whether it is current.
 
 ## 2. The fair price (p50)
 
@@ -42,9 +60,8 @@ One model is shared by all items and regions (a gradient-boosted tree model, Lig
 history learn from items with more.
 
 **Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
-don't predict it. BLS has stopped publishing some series. Red Delicious apples ended in 2017, sweet peppers
-in 2020, Thompson grapes in 2021, and most regional strawberry series in 2020. A "fair price" anchored on a
-2017 price would be fiction. Where a region's series has ended but the national one is current, `/check`
+don't predict it. BLS has stopped publishing some series, for example most regional strawberry series in
+2020. A "fair price" anchored on a 2020 price would be fiction. Where a region's series has ended but the national one is current, `/check`
 uses the national price and says so in the `region` field. The 100-day limit comes from the publication
 schedule: the newest BLS month is normally 30 to 75 days old. Anything older than that means a gap, not a
 delay.
@@ -178,7 +195,142 @@ Until there are 30 shelf prices, `fso diagnose` shows `"verified": false`. 30 is
 coverage estimate is accurate to about ±7 percentage points, which is good enough to tell a range that is
 far too narrow from one that is about right. With 100 prices it is about ±4 points.
 
-## 5. Making sure the USDA data is read correctly
+## 5. Is the item pricey right now? (vs. usual)
+
+The store percentile says whether *this store* is dear. It can't say whether strawberries are dear
+*everywhere* this month. And strawberries always cost more in winter than in spring, so comparing December with
+the yearly average would call every December "expensive". The fair question is: **is this December dearer
+than a usual December?**
+
+**Step 1: take out general inflation.** Groceries cost more each year, so a 2019 price can't be compared with
+today's as it stands. Each past BLS price is divided by the BLS food-at-home price index (CPI) for its month and
+region. That gives a "real" price, in today's money. Without this step almost every item would look pricier
+than usual, simply because of inflation.
+
+**Step 2: the usual price.** For the target's calendar month, the usual price is the median real price over the
+last *K* years that have a price for that month, converted back to today's money with the latest CPI. BLS
+sometimes skips a month when too few stores stock an item, so "the last *K* years" means the last *K* with data.
+We use the median so that one freak year (a freeze, a strike) does not move what counts as usual.
+
+**Step 3: choose *K* by testing.** A short window follows real changes in an item's price level, and a long one
+averages out noise. Which matters more is decided by the data, as for the store spread. For every BLS price in
+the last year, we compute the usual price from the *K* years before it, for *K* = 3, 5 or 7 years or all
+history, and measure how far off each was. All candidates are scored on the same prices, and the smallest
+average error wins.
+
+*First real run (your data to November 2026, 280 prices in the test year):*
+
+| Window | Typical miss (mean absolute error, log ≈ %) |
+|---|---|
+| **3 years** | **9.6%** (chosen) |
+| 5 years | 11.0% |
+| 7 years | 12.5% |
+| All (up to 10 years) | 13.0% |
+
+Shorter windows predicted better, so real produce prices have shifted over the decade by more than general
+inflation explains. "Usual" therefore means "usual for the last three years".
+
+**Step 4: how far a normal year strays from usual.** We replay history. For every past BLS price, we note how far
+it landed from the usual price computed from the *K* years before it. That is the surprise a shopper would have
+seen that month. The spread is set so that 80% of those surprises fall within ±1.28 spreads. Those are the
+10th and 90th percentiles, the same landmarks as the store range. Measuring the 80% band directly, instead of
+using a standard deviation, matters here: produce has occasional big shocks, and a bell-curve formula
+understates them. The spread is measured per item and region when there are 12 or more surprises, otherwise per
+item, otherwise across all items.
+
+*First real run, national:*
+
+| Item | Fair price now | Usual for December | Spread | Verdict |
+|---|---|---|---|---|
+| Bananas | $0.65 | $0.67 | 6.9% | usual (−2%) |
+| Navel oranges | $1.61 | $1.64 | 5.7% | usual (−2%) |
+| Lemons | $2.17 | $2.21 | 13.4% | usual (−2%) |
+| Strawberries (12 oz) | $3.58 | $3.70 | 9.0% | usual (−3%) |
+| White potatoes | $0.94 | $1.00 | 5.9% | cheaper than usual (−5%) |
+| Iceberg lettuce | $1.97 | $1.75 | 17.4% | pricier than usual (+13%) |
+| Field tomatoes | $2.38 | $2.13 | 10.9% | pricier than usual (+12%) |
+
+**Step 5: percentile and verdict.** `usual_percentile` is the share of years in which this time of year was
+cheaper than today's fair price. It treats log prices as a bell curve with the spread from step 4. The tiers
+use the same landmarks as the store verdict:
+
+| Today's fair price is... | Percentile among years | Verdict |
+|---|---|---|
+| below the usual 80% band | under 10th | **unusually cheap** |
+| in the cheapest quarter of years | 10th to 25th | **cheaper than usual** |
+| in the middle half of years | 25th to 75th | **usual** |
+| in the dearest quarter, inside the band | 75th to 90th | **pricier than usual** |
+| above the usual 80% band | over 90th | **unusually pricey** |
+
+**Check.** The spreads are measured only on years before the test year, and then we count how many test-year
+prices land inside the 10th-to-90th band. This should be about 80%. With all nine items, the last year came out
+at **64%** (`coverage_10_90_unseen` in `fso diagnose`). The same check on earlier years, run on the seven older
+items, gave 59% (2022–23), 73% and 88%. So the band is too narrow in jumpy years and about right or too wide in
+calm ones. The reason is that a whole year tends to move together: when produce inflation hits, it hits every
+item at once, so a single year is effectively a handful of independent tests, not hundreds. We also tried
+widening the band by a factor learned from earlier test years. That gave 78% to 95% coverage, which was no closer
+to 80% on average, so it was left out. Read percentiles near the 10th and 90th as approximate. The check is
+rerun at every training.
+
+**Regions.** Where a region's BLS series has too little history for its own usual price, the app uses the
+national ratio of fair price to usual price (`usual_from: "US"`). A ratio carries over between regions even when
+price levels differ.
+
+## 6. Best buys: the fruit salad optimizer
+
+Give the app the shelf prices of the items you're considering at one store (`fso best-buys` or
+`POST /best-buys`). It returns them best value first, and the top five are your fruit salad.
+
+**One number for both questions.** Each item gets a `value_percentile`. It is where your shelf price sits among
+what you'd pay at a random store, in a typical year, at this time of year. In log terms that price is
+
+```
+usual price  +  this year's deviation from usual  +  this store's deviation from the average
+```
+
+The two deviations are independent: one is about the market, the other about the store. So their spreads add
+as squares, the same rule as in section 4, step 4. Below the usual price the store's downward spread is used,
+and above it the upward one, so the lopsidedness of store prices carries through:
+
+```
+spread_below = sqrt(store_down^2 + year_spread^2)
+spread_above = sqrt(store_up^2   + year_spread^2)
+value_percentile = Φ( log(shelf / usual) / spread_below or spread_above )
+```
+
+**Why a percentile and not "% off".** Items differ a lot in how much their prices move. Bananas barely move,
+while lemons and lettuce swing widely. A 10% discount on bananas is rare and a real find. A 10% discount on
+iceberg lettuce happens all the time. Ranking by percentile makes those comparable. The app also reports the
+plain `vs_usual_price_pct`, because that is what you save.
+
+**Verdicts and the ranking.** The same landmarks again: under the 10th percentile is **excellent value**, 10th
+to 25th **good value**, 25th to 75th **fair**, 75th to 90th **poor value**, and over the 90th **skip it**.
+Items are ranked by `value_percentile`. An item dearer than three quarters of stores-and-years (over the 75th) is
+never listed as a best buy, even if that leaves fewer than five. It goes under "others", with advice instead:
+
+| Store percentile | Vs. usual percentile | Advice |
+|---|---|---|
+| over 75th | 75th or under | this store charges more than most: it's likely cheaper elsewhere |
+| 75th or under | over 75th | pricey everywhere right now: another store won't help much, consider skipping or swapping it |
+| over 75th | over 75th | pricey everywhere and dearer here: skip it or swap it |
+
+With no shelf prices (`GET /best-buys`), the app ranks items by how cheap they are compared with their usual
+price this time of year. That is a shopping list of what's in season and cheap right now.
+
+**Units.** Prices must be in each item's BLS unit (`/commodities`): per lb for most items, per 12 oz for
+strawberries. Stores sell grapefruit and romaine by the each, so for those you have to weigh one or use the
+per-lb shelf tag.
+
+**Example, first real run, national, fruit only:**
+
+| Item | Shelf price | Store | Vs. usual | Value |
+|---|---|---|---|---|
+| Strawberries | $2.99 / 12 oz | good price (21st) | −19% | good value |
+| Bananas | $0.59 / lb | good price (22nd) | −12% | good value |
+| Navel oranges | $1.49 / lb | typical (39th) | −9% | fair |
+| Lemons | $2.49 / lb | above average (81st) | +13% | fair. Advice: likely cheaper elsewhere |
+
+## 7. Making sure the USDA data is read correctly
 
 USDA's report lists every pack separately (per lb, 3 lb bag, 5 lb bag, each). Version 0.1 matched "LB"
 anywhere in the pack name, so a 5 lb bag of potatoes at $3.49 went in as $3.49/lb. Now:
@@ -189,19 +341,23 @@ anywhere in the pack name, so a 5 lb bag of potatoes at $3.49 went in as $3.49/l
 - **Packs are never averaged together.** Bagged produce is cheaper per pound than loose, so mixing packs
   would turn a change in which packs were on sale into a fake price move. For each item, the model uses the
   pack with the most observations.
-- **Varieties are matched to what BLS prices.** Apples mean Red Delicious only, oranges mean Navel only,
-  grapes mean white seedless (Thompson), potatoes mean russet and round white, tomatoes mean vine-ripe
-  slicers, and peppers mean green bell.
+- **Varieties are matched to what BLS prices.** Oranges mean navel only, potatoes mean russet and round
+  white, tomatoes mean vine-ripe slicers, and romaine means whole heads (romaine hearts are a different,
+  dearer product). Grapefruit of any color counts, as it does for BLS.
 - Organic ads are kept but excluded from the model, because BLS prices conventional produce.
 - USDA's report has two copies of each regional row. Only the "Report by Region" copy carries the price
   range, so that is the one we keep. The other section is used only for its national rows.
 
 `fso ams-audit` shows exactly which USDA rows were kept and why each of the others was dropped.
 
-## 6. What is not in here yet
+## 8. What is not in here yet
 
 - Wholesale (terminal market) prices: the plumbing exists, but no report slugs have been added yet.
 - Store-level prices from a retailer API (for example Kroger's), which would give many shelf prices for Check 2
   without manual logging.
-- Items whose BLS series has ended (Red Delicious apples, sweet peppers, Thompson grapes) get no
-  prediction. A later version could anchor them on USDA advertised prices instead, with their own check.
+- Items whose BLS series has ended (apples, grapes, pears, peaches, cherries, peppers, broccoli) are left out.
+  A later version could anchor them on USDA advertised prices instead, with their own checks. That would
+  roughly double the list.
+- The value percentile uses the fair-price model's uncertainty as part of the store spread (it is 1% to 3%,
+  small next to the store spread). It can only be checked against real shelf prices once you have logged some,
+  as in section 4, step 5.

@@ -2,11 +2,11 @@
 from datetime import date, timedelta
 
 import httpx
+from sqlalchemy import text
 
 from fso import catalog
 from fso.config import settings
 from fso.db import tx, upsert_covariates
-from fso.ingest.base import last_obs_date
 
 VARS = {"temperature_2m_max": "WX_TMAX", "temperature_2m_min": "WX_TMIN", "precipitation_sum": "WX_PRECIP"}
 
@@ -23,12 +23,20 @@ def parse(payload: dict, location: str) -> list[dict]:
     return rows
 
 
+def _last_for(location: str) -> date | None:
+    with tx() as conn:
+        return conn.execute(text("""SELECT max(obs_date) FROM covariate_observation
+                                    WHERE source = 'open_meteo' AND series_code LIKE :p"""),
+                            {"p": f"%:{location}"}).scalar()
+
+
 def ingest() -> tuple[int, int]:
     end = date.today() - timedelta(days=2)  # archive lags a couple of days
-    last = last_obs_date("covariate_observation", "open_meteo")
-    start = end - timedelta(days=365 * settings.history_years) if last is None else last - timedelta(days=7)
     total = changed = 0
     for loc, (lat, lon) in catalog.WEATHER_LOCATIONS.items():
+        # per location, so a growing area just added to catalog.py gets its full history
+        last = _last_for(loc)
+        start = end - timedelta(days=365 * settings.history_years) if last is None else last - timedelta(days=7)
         r = httpx.get(settings.weather_url, timeout=settings.http_timeout, params=dict(
             latitude=lat, longitude=lon, start_date=start.isoformat(), end_date=end.isoformat(),
             daily=",".join(VARS), timezone="UTC"))

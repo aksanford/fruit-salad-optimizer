@@ -4,6 +4,7 @@ Auth is HTTP basic with the API key as the username and an empty password.
 Field names differ between reports, so rows are read through `_pick` with several candidate names.
 Run `fso ams-sample 3324` once with a real key to confirm the field names for each report you add.
 """
+import logging
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -15,6 +16,8 @@ from fso import catalog
 from fso.config import settings
 from fso.db import commodity_ids, tx, upsert_prices
 from fso.ingest.base import SkipSource, last_obs_date
+
+log = logging.getLogger("fso.ingest.ams")
 
 DATE_FIELDS = ("report_date", "report_end_date", "published_date", "report_begin_date")
 REGION_FIELDS = ("region", "region_name", "market_location_name", "market", "city_name")
@@ -236,7 +239,11 @@ def list_reports() -> list[dict]:
     return r.json()
 
 
-def ingest() -> tuple[int, int]:
+def ingest(full: bool = False, since: date | None = None) -> tuple[int, int]:
+    """Weekly AMS ads since the last report we have. After adding an item to catalog.py, run once with
+    `full=True` (from the start of the history window): the report holds every item, so resuming from the newest
+    row never fetches a new item's older weeks. Each 3-month chunk is saved and logged as it completes; if a full
+    run is interrupted, resume it with `since` set to the last chunk logged."""
     if not settings.ams_api_key:
         raise SkipSource("AMS_API_KEY not set")
     today = date.today()
@@ -248,7 +255,12 @@ def ingest() -> tuple[int, int]:
         conn.execute(text("DELETE FROM price_observation WHERE source LIKE 'ams_%' AND variant NOT LIKE '%|%|%'"))
     for slug, price_type in catalog.AMS_REPORTS:
         last = last_obs_date("price_observation", f"ams_{slug}")
-        start = today - timedelta(days=365 * settings.history_years) if last is None else last - timedelta(days=14)
+        if since:
+            start = since
+        elif full or last is None:
+            start = today - timedelta(days=365 * settings.history_years)
+        else:
+            start = last - timedelta(days=14)
         # fetch in 3-month chunks: a year at once can time out. Each chunk is saved before the next one is
         # fetched, so an interrupted backfill resumes from where it stopped on the next run.
         chunk_start = start
@@ -260,5 +272,6 @@ def ingest() -> tuple[int, int]:
             with tx() as conn:
                 changed += upsert_prices(conn, parsed)
             total += len(parsed)
+            log.info("AMS %s: saved %s to %s (%d rows)", slug, chunk_start, chunk_end, len(parsed))
             chunk_start = chunk_end + timedelta(days=1)
     return total, changed

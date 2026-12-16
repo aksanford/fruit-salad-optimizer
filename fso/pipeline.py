@@ -1,5 +1,6 @@
 """Orchestration: ingest everything, then refresh predictions only if something changed."""
 import logging
+from functools import partial
 from datetime import date
 
 from sqlalchemy import text
@@ -20,8 +21,9 @@ SOURCES = {
 }
 
 
-def ingest_all(only: list[str] | None = None) -> int:
-    return sum(run_source(name, fn) for name, fn in SOURCES.items() if not only or name in only)
+def ingest_all(only: list[str] | None = None, full_ams: bool = False, ams_since: date | None = None) -> int:
+    fns = {**SOURCES, "ams": partial(ams.ingest, full=full_ams, since=ams_since)}
+    return sum(run_source(name, fn) for name, fn in fns.items() if not only or name in only)
 
 
 def _has_prediction_for(day: date) -> bool:

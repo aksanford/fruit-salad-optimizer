@@ -84,14 +84,24 @@ ALTER TABLE prediction ADD COLUMN IF NOT EXISTS anchor_date DATE;
 ALTER TABLE prediction ADD COLUMN IF NOT EXISTS store_low  NUMERIC(10,4);
 ALTER TABLE prediction ADD COLUMN IF NOT EXISTS store_high NUMERIC(10,4);
 
+-- v0.3: items dropped from catalog.py keep their history but are hidden (init-db sets this flag).
+ALTER TABLE commodity ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+
+-- v0.3: the item's usual price for this time of year (today's money) and how far years normally stray from it.
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS usual       NUMERIC(10,4);
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS usual_sigma NUMERIC(10,4);
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS usual_years INT;
+
 DROP VIEW IF EXISTS latest_prediction;
 CREATE VIEW latest_prediction AS
 SELECT DISTINCT ON (p.commodity_id, p.region_code)
-       c.slug AS commodity, c.name AS commodity_name, c.unit, p.region_code, r.name AS region_name,
-       p.target_date, p.anchor_date, p.p10, p.p50, p.p90, p.store_low, p.store_high, p.created_at, p.model_run_id
+       c.slug AS commodity, c.name AS commodity_name, c.category, c.unit, p.region_code, r.name AS region_name,
+       p.target_date, p.anchor_date, p.p10, p.p50, p.p90, p.store_low, p.store_high,
+       p.usual, p.usual_sigma, p.usual_years, p.created_at, p.model_run_id
 FROM prediction p
 JOIN commodity c ON c.id = p.commodity_id
 JOIN region r ON r.code = p.region_code
+WHERE c.active
 ORDER BY p.commodity_id, p.region_code, p.target_date DESC;
 
 -- v0.2: older error messages could hold API keys from request URLs; mask them.

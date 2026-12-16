@@ -18,9 +18,11 @@ def init_db():
 
 
 @app.command()
-def ingest(source: list[str] = typer.Option(None, help="bls_ap, bls_cpi, ams, open_meteo, eia (default: all)")):
+def ingest(source: list[str] = typer.Option(None, help="bls_ap, bls_cpi, ams, open_meteo, eia (default: all)"),
+           full: bool = typer.Option(False, help="AMS: re-fetch all history (once, after adding items to catalog.py)"),
+           since: str = typer.Option(None, help="AMS: fetch from this date, YYYY-MM-DD (resume an interrupted --full)")):
     from fso.pipeline import ingest_all
-    typer.echo(f"rows changed: {ingest_all(source)}")
+    typer.echo(f"rows changed: {ingest_all(source, full_ams=full, ams_since=date.fromisoformat(since) if since else None)}")
 
 
 @app.command()
@@ -94,13 +96,52 @@ def ams_sample(slug: str, days: int = 14):
 
 @app.command()
 def show(region: str = "US"):
-    """Print today's fair-price table."""
+    """Print today's fair-price table, with each item's price compared with its usual for the time of year."""
     from fso.api import prices
+    from fso.seasonal import rate_vs_usual
     for r in prices(region):
         lo = r["store_low"] if r["store_low"] is not None else r["p10"]
         hi = r["store_high"] if r["store_high"] is not None else r["p90"]
-        typer.echo(f"{r['commodity_name']:<28} ${float(r['p50']):>6.2f}/{r['unit']:<5} "
-                   f"normal ${float(lo):.2f}-${float(hi):.2f}  ({r['target_date']}, BLS month {r['anchor_date']})")
+        vs = ""
+        if r.get("usual") is not None:
+            u = rate_vs_usual(float(r["p50"]), float(r["usual"]), float(r["usual_sigma"]))
+            vs = f"{u['vs_usual_pct']:+5.1f}% vs usual ({u['usual_verdict']})"
+        typer.echo(f"{r['commodity_name']:<22} ${float(r['p50']):>5.2f}/{r['unit']:<5} "
+                   f"normal ${float(lo):.2f}-${float(hi):.2f}  {vs:<40} (BLS month {r['anchor_date']})")
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+@app.command("best-buys")
+def best_buys(prices: list[str] = typer.Argument(None, help="item=price pairs, e.g. bananas=0.59 strawberries=3.99"),
+              region: str = "US", top: int = 5, category: str = typer.Option(None, help="fruit or vegetable")):
+    """Rank shelf prices at one store, best value first (the fruit salad optimizer). With no prices, rank items
+    by how cheap they are compared with their usual price for the time of year."""
+    from fso.best_buys import latest_rows, rank
+    shelf = {}
+    for p in prices or []:
+        slug, _, v = p.partition("=")
+        shelf[slug.strip()] = float(v)
+    res = rank(latest_rows(region), shelf, top, category)
+    for title, items in (("Best buys", res["best_buys"]), ("The rest", res["others"])):
+        if not items:
+            continue
+        typer.echo(f"== {title}")
+        for i in items:
+            if shelf:
+                vs = f"{i['vs_usual_price_pct']:+.0f}% vs usual" if "vs_usual_price_pct" in i else "no usual yet"
+                typer.echo(f"  {i['name']:<22} ${i['your_price']:.2f}/{i['unit']:<5} {i['value_verdict']:<16} "
+                           f"store: {i['verdict']} ({_ordinal(i['store_percentile'])} pct), "
+                           f"item: {i.get('usual_verdict', 'n/a')}, {vs}")
+                if i.get("advice"):
+                    typer.echo(f"  {'':<22} -> {i['advice']}")
+            else:
+                typer.echo(f"  {i['name']:<22} fair ${i['fair_price']:.2f}/{i['unit']:<5} usual ${i['usual_price']:.2f} "
+                           f"({i['vs_usual_pct']:+.1f}%, {i['usual_verdict']})")
+    if res["no_current_price_for"]:
+        typer.echo(f"no current prediction for: {', '.join(res['no_current_price_for'])}")
 
 
 @app.command()
@@ -130,14 +171,14 @@ def ams_audit(slug: str = "3324", days: int = 21):
                 ("high", A.HIGH_FIELDS), ("range", A.RANGE_FIELDS), ("count", A.COUNT_FIELDS),
                 ("organic", A.ORGANIC_FIELDS)]}
             typer.echo("Fields the parser will use: " + json.dumps(used))
+    from fso.catalog import COMMODITIES
+    near = {m.commodity.split(",")[0].split()[0].rstrip("S") for c in COMMODITIES for m in c.ams}
     reasons: dict = {}
     parse_rows(rows, "retail_advertised", slug, reasons)
     for why, keys in sorted(reasons.items()):
         typer.echo(f"\n== {why}: {sum(keys.values())} rows")
         for k, n in sorted(keys.items(), key=lambda kv: -kv[1])[:40]:
-            if why == "commodity_not_in_catalog" and not any(
-                    w in str(k) for w in ("BANANA", "ORANGE", "APPLE", "LEMON", "GRAPE", "STRAWBERR", "POTATO",
-                                          "LETTUCE", "TOMATO", "PEPPER")):
+            if why == "commodity_not_in_catalog" and not any(w in str(k) for w in near):
                 continue  # only show near-misses for our commodities
             typer.echo(f"  {n:>6}  {k}")
 

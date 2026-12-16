@@ -25,16 +25,21 @@ FEATURES = [
 
 
 def load_frames() -> dict[str, pd.DataFrame]:
+    """Prices for the commodities in catalog.py only. Items dropped from the catalog (e.g. ones BLS stopped
+    publishing) keep their rows in the database but no longer train or get predictions."""
+    slugs = list(catalog.COMMODITY_BY_SLUG)
     with tx() as conn:
         prices = pd.read_sql(text("""
             SELECT po.source, po.price_type, c.slug, po.commodity_id, po.region_code, po.obs_date, po.variant,
                    po.price::float AS price, po.price_low::float AS price_low,
                    po.price_high::float AS price_high, po.sample_n, r.parent_code
             FROM price_observation po JOIN commodity c ON c.id = po.commodity_id JOIN region r ON r.code = po.region_code
-        """), conn, parse_dates=["obs_date"])
+            WHERE c.slug = ANY(:slugs)
+        """), conn, params={"slugs": slugs}, parse_dates=["obs_date"])
         cov = pd.read_sql(text("SELECT series_code, region_code, obs_date, value FROM covariate_observation"),
                           conn, parse_dates=["obs_date"])
-        commodities = pd.read_sql(text("SELECT id AS commodity_id, slug FROM commodity"), conn)
+        commodities = pd.read_sql(text("SELECT id AS commodity_id, slug FROM commodity WHERE slug = ANY(:slugs)"),
+                                  conn, params={"slugs": slugs})
     return {"prices": prices, "cov": cov, "commodities": commodities}
 
 

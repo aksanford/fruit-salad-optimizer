@@ -62,23 +62,22 @@ class Commodity:
     growing_regions: tuple[str, ...] = field(default=())  # keys of WEATHER_LOCATIONS
 
 
+# Only produce that every data source covers: a current BLS Average Price series (the model's target) and USDA AMS
+# report 3324 advertised prices (its weekly signal). Checked December 2026: BLS has stopped Red Delicious apples
+# (2017), sweet peppers (2020), Thompson grapes (2021), Anjou pears and cherries (2019), peaches and broccoli (2020),
+# so they are left out even though AMS still lists them. Several items are current nationally but not in every
+# region (`fso diagnose` lists each series); a regional check then falls back to the national price.
 # Variety names below were read off the AMS National Retail Report (FVWRETAIL) of 2026-12-04.
-# BLS discontinued some Average Price series (e.g. Red Delicious apples after 2017, sweet peppers after 2020,
-# most regional strawberry series after 2020). `fso diagnose` lists which series are current; commodities
-# with no current BLS series get no prediction rather than one anchored on a years-old price.
 COMMODITIES = [
     Commodity("bananas", "Bananas", "fruit", "lb", "711211", ams=(AmsMatch("BANANAS"),),
               growing_regions=("guayaquil_ec", "san_pedro_sula_hn")),
     Commodity("oranges_navel", "Oranges, navel", "fruit", "lb", "711311",
               ams=(AmsMatch("ORANGES", ("NAVEL",)),), growing_regions=("fresno_ca",)),
-    Commodity("apples_red_delicious", "Apples, Red Delicious", "fruit", "lb", "711111",
-              ams=(AmsMatch("APPLES", ("RED DELICIOUS",)),), growing_regions=("wenatchee_wa",)),
     Commodity("lemons", "Lemons", "fruit", "lb", "711412", ams=(AmsMatch("LEMONS"),),
               growing_regions=("oxnard_ca",)),
-    # BLS "Thompson seedless" = green/white seedless table grapes.
-    Commodity("grapes_thompson", "Grapes, Thompson seedless", "fruit", "lb", "711417",
-              ams=(AmsMatch("GRAPES", ("WHITE SEEDLESS TYPE", "WHITE SEEDLESS", "GREEN SEEDLESS")),),
-              growing_regions=("fresno_ca",)),
+    # BLS prices all grapefruit (red and white) per lb; AMS lists them as varieties of one commodity.
+    Commodity("grapefruit", "Grapefruit", "fruit", "lb", "711411", ams=(AmsMatch("GRAPEFRUIT"),),
+              growing_regions=("fort_pierce_fl", "mcallen_tx")),
     Commodity("strawberries", "Strawberries", "fruit", "12oz", "711415", ams=(AmsMatch("STRAWBERRIES"),),
               unit_lb=0.75, growing_regions=("salinas_ca", "oxnard_ca", "plant_city_fl")),
     # BLS "white potatoes" covers russet and round white; it excludes red, yellow and fingerling.
@@ -87,12 +86,13 @@ COMMODITIES = [
     Commodity("lettuce_iceberg", "Lettuce, iceberg", "vegetable", "lb", "712211",
               ams=(AmsMatch("LETTUCE", ("ICEBERG",)), AmsMatch("LETTUCE, ICEBERG")),
               growing_regions=("salinas_ca", "yuma_az")),
+    # Whole heads only. Romaine hearts are a different product (dearer per lb) and come in count packs.
+    Commodity("lettuce_romaine", "Lettuce, romaine", "vegetable", "lb", "FL2101",
+              ams=(AmsMatch("LETTUCE", ("ROMAINE",)), AmsMatch("LETTUCE, ROMAINE", ("",))),
+              growing_regions=("salinas_ca", "yuma_az")),
     # Field-grown slicing tomatoes; AMS calls these "vine ripes" (greenhouse and cluster types excluded).
     Commodity("tomatoes_field", "Tomatoes, field grown", "vegetable", "lb", "712311",
               ams=(AmsMatch("TOMATOES", ("VINE RIPES",)),), growing_regions=("immokalee_fl", "culiacan_mx")),
-    Commodity("peppers_sweet", "Peppers, sweet", "vegetable", "lb", "712406",
-              ams=(AmsMatch("PEPPERS (BELL TYPE)", ("GREEN",)), AmsMatch("PEPPERS, BELL", ("GREEN",))),
-              growing_regions=("immokalee_fl", "culiacan_mx")),
 ]
 COMMODITY_BY_SLUG = {c.slug: c for c in COMMODITIES}
 
@@ -102,10 +102,11 @@ WEATHER_LOCATIONS = {
     "yuma_az": (32.69, -114.63),
     "oxnard_ca": (34.20, -119.18),
     "fresno_ca": (36.74, -119.79),
-    "wenatchee_wa": (47.42, -120.31),
     "idaho_falls_id": (43.49, -112.04),
     "immokalee_fl": (26.42, -81.42),
     "plant_city_fl": (28.02, -82.12),
+    "fort_pierce_fl": (27.45, -80.33),     # Indian River citrus district
+    "mcallen_tx": (26.20, -98.23),         # Rio Grande Valley citrus
     "culiacan_mx": (24.81, -107.39),
     "guayaquil_ec": (-2.19, -79.89),
     "san_pedro_sula_hn": (15.50, -88.03),
