@@ -21,21 +21,35 @@ the start to `postgresql+psycopg://` (that tells SQLAlchemy which driver to use)
 
 ### 2. Copy your local database into it
 
-This keeps the 10-year history, so nothing needs to be backfilled again. Run these in PowerShell from the repo
-folder with Docker running. Put your connection string in place of `<url>`, in its plain `postgresql://` form,
-without `+psycopg`.
+This keeps the 10-year history, so nothing needs to be backfilled again. In PowerShell, from the repo folder, with
+Docker Desktop running, paste your connection string (either form works):
+
+```powershell
+.\scripts\move-to-hosted-db.ps1 -Url "postgresql://user:password@host/dbname?sslmode=require"
+```
+
+It stops the local worker, dumps the local database, restores it into the hosted one, deletes the dump file, and
+prints `fso db-info` for both databases so you can check that the row counts match. It ends by printing the exact
+`DATABASE_URL` value for step 3. If PowerShell refuses to run scripts, run `Set-ExecutionPolicy -Scope Process
+Bypass` in the same window first.
+
+<details><summary>The same steps by hand</summary>
+
+Use the plain `postgresql://` form of the URL here, without `+psycopg`.
 
 ```powershell
 docker compose exec -T db pg_dump -U fso -Fc -f /tmp/fso.dump fso
-```
-```powershell
 docker compose cp db:/tmp/fso.dump fso.dump
-```
-```powershell
 docker run --rm -v "${PWD}:/work" postgres:16 pg_restore --no-owner --no-privileges -d "<url>" /work/fso.dump
+Remove-Item fso.dump
 ```
+</details>
 
-Then delete `fso.dump` (`exports/` and `.env` are git-ignored, but this file isn't, so don't commit it). It holds no keys, but there's no reason to keep it around.
+You can check the hosted database from your laptop at any time:
+
+```powershell
+docker compose run --rm -e "DATABASE_URL=<postgresql+psycopg://... url>" api fso db-info
+```
 
 ### 3. Add the repository secrets
 
@@ -51,17 +65,29 @@ Secrets are never shown in logs, and pull requests from forks can't read them.
 
 ### 4. Test it
 
-Open Actions > daily > Run workflow. The run's summary page shows the `fso diagnose` report. Once it works, stop
+Open Actions > daily > Run workflow. The run's summary page shows `fso db-info` (size and row counts) and the
+`fso diagnose` report. If the run fails, GitHub emails you (the default for your account under Settings >
+Notifications > Actions). Once it works, stop
 the local worker so the two don't both write to the database (`docker compose stop worker`). You can also point
 your local `.env` `DATABASE_URL` at the hosted database, so `fso show` and the API read the same data.
 
 ## What the workflow does
 
-- 14:00 and 22:00 UTC every day: `fso daily`, which ingests every source, writes predictions if anything changed,
-  and collects the day's Kroger prices.
-- 16:00 UTC on Sundays: `fso daily --retrain`.
-- Runs never overlap (a `concurrency` group), and a failing source doesn't stop the others, just as in the worker.
-- `tests.yml` runs `pytest` on every pull request and on pushes to main.
+- 14:00 and 22:00 UTC every day: `fso daily --strict`, which ingests every source, writes predictions if anything
+  changed, and collects the day's Kroger prices.
+- 16:00 UTC on Sundays: `fso daily --retrain --strict`.
+- `--strict` marks the run failed when any source failed (a source with no key is skipped, not failed) or there is
+  no prediction for today. The other sources still run first, as in the worker, and the health report still
+  goes on the summary page. A one-off failure (a government API down for an hour) usually fixes itself on the
+  next run.
+- After each run, `fso prune --keep-models 4` drops the saved model file (about 2 MB) from all but the 4 newest
+  models, so the free 0.5 GB doesn't fill up. Their metrics and the predictions they made are kept.
+- GitHub turns off scheduled workflows in a public repository after 60 days without a commit. The Sunday run
+  re-enables the workflow through the API, which resets that clock without pushing anything. If it ever does get
+  turned off, Actions > daily shows an "Enable workflow" button.
+- Runs never overlap (a `concurrency` group).
+- `tests.yml` runs `pytest` on every pull request and on pushes to main, including the end-to-end test against
+  a throwaway Postgres (init-db, train, predict, API), which is the same path the daily job takes.
 
 ## Not covered
 
