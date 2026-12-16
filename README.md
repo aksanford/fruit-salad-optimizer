@@ -63,6 +63,11 @@ Potatoes, white        $ 0.94/lb    normal $0.72-$1.14   -5.3% vs usual (cheaper
   `ingest_run.rows_changed`), it writes fresh predictions. It retrains every Sunday. A failing source is logged
   and does not block the others.
 
+## Running it unattended
+
+`.github/workflows/daily.yml` runs the daily job on GitHub Actions against a hosted Postgres (Neon or Supabase),
+so it doesn't depend on your laptop being on. It skips itself until set up: see [docs/deploy.md](docs/deploy.md).
+
 ## Data sources
 
 | Source | What | Frequency | Key | Status in code |
