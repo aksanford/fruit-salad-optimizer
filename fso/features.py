@@ -13,6 +13,10 @@ from fso.db import tx
 
 RETAIL_SOURCES = ("bls_ap", "demo")
 CPI_PUBLICATION_LAG = pd.Timedelta(days=30)
+# BLS publishes a month about 2 weeks after it ends, so on any day the newest price is 30-75 days old. Training
+# anchors 1-3 months back. Anything older than this is a gap (seasonal item off the shelf, or a series BLS
+# discontinued) and is not used as an anchor: predicting from a 2017 price is worse than predicting nothing.
+MAX_ANCHOR_AGE_DAYS = 100
 FEATURES = [
     "commodity_code", "region_code_n", "gap_days", "doy_sin", "doy_cos", "log_anchor",
     "anchor_vs_last_year", "adv_ratio", "adv_trend", "wholesale_trend", "cpi_fv_yoy", "cpi_food_yoy",
@@ -24,7 +28,8 @@ def load_frames() -> dict[str, pd.DataFrame]:
     with tx() as conn:
         prices = pd.read_sql(text("""
             SELECT po.source, po.price_type, c.slug, po.commodity_id, po.region_code, po.obs_date, po.variant,
-                   po.price::float AS price, r.parent_code
+                   po.price::float AS price, po.price_low::float AS price_low,
+                   po.price_high::float AS price_high, po.sample_n, r.parent_code
             FROM price_observation po JOIN commodity c ON c.id = po.commodity_id JOIN region r ON r.code = po.region_code
         """), conn, parse_dates=["obs_date"])
         cov = pd.read_sql(text("SELECT series_code, region_code, obs_date, value FROM covariate_observation"),
@@ -39,16 +44,38 @@ def retail_series(prices: pd.DataFrame) -> pd.DataFrame:
     return r.sort_values(["commodity_id", "region_code", "obs_date"])
 
 
+def reference_packs(p: pd.DataFrame) -> pd.DataFrame:
+    """For each commodity, the conventional pack with the most observations (e.g. bananas 'lb', lemons 'each').
+
+    Bagged, loose and per-item prices differ systematically, so mixing them would make a trend out of a
+    change in which packs happened to be advertised. Picking the most common pack is a rule, not a tuning knob.
+    """
+    if p.empty:
+        return pd.DataFrame(columns=["commodity_id", "pack"])
+    p = p.assign(pack=p.variant.str.split("|").str[-1])
+    counts = p.groupby(["commodity_id", "pack"]).size().rename("n").reset_index()
+    return counts.sort_values(["commodity_id", "n", "pack"], ascending=[True, False, True]).drop_duplicates("commodity_id")[
+        ["commodity_id", "pack"]]
+
+
+def advertised_rows(prices: pd.DataFrame) -> pd.DataFrame:
+    """Conventional AMS advertised rows in each commodity's reference pack, with AMS regions kept."""
+    p = prices[(prices.price_type == "retail_advertised") & ~prices.variant.str.startswith("organic")].copy()
+    if p.empty:
+        return p
+    ref = reference_packs(p)
+    p["pack"] = p.variant.str.split("|").str[-1]
+    return p.merge(ref, on=["commodity_id", "pack"])
+
+
 def _rollup(prices: pd.DataFrame, price_type: str) -> pd.DataFrame:
     """Price type averaged per commodity/census region/week (AMS regions roll up to their parent)."""
-    p = prices[prices.price_type == price_type].copy()
+    p = advertised_rows(prices) if price_type == "retail_advertised" else prices[prices.price_type == price_type].copy()
     if p.empty:
         return pd.DataFrame(columns=["commodity_id", "region_code", "obs_date", "price"])
-    if price_type == "retail_advertised":
-        p = p[~p.variant.str.startswith("organic")]
     p["region_code"] = np.where(p.region_code.str.startswith("AMS_"), p.parent_code, p.region_code)
     p["obs_date"] = p.obs_date.dt.to_period("W").dt.end_time.dt.normalize()
-    # a national row for every week = mean of whatever regions reported
+    # a national row for every week = mean of whatever regions reported (AMS's own NATIONAL rows count too)
     nat = p.assign(region_code="US")
     p = pd.concat([p[p.region_code != "US"], nat])
     return p.groupby(["commodity_id", "region_code", "obs_date"], as_index=False).price.mean()
@@ -155,7 +182,7 @@ def training_rows(frames: dict[str, pd.DataFrame], max_lag_obs: int = 3) -> pd.D
     g = retail.groupby(["commodity_id", "region_code"])
     for k in range(1, max_lag_obs + 1):
         part = retail.assign(anchor_date=g.obs_date.shift(k), anchor_price=g.price.shift(k)).dropna(subset=["anchor_price"])
-        parts.append(part)
+        parts.append(part[(part.obs_date - part.anchor_date).dt.days <= MAX_ANCHOR_AGE_DAYS])
     rows = pd.concat(parts).rename(columns={"obs_date": "target_date"})
     return build_features(rows, frames)
 
@@ -165,4 +192,7 @@ def prediction_rows(frames: dict[str, pd.DataFrame], target_date: pd.Timestamp) 
     retail = retail[retail.region_code.isin(catalog.PREDICTION_REGIONS) & (retail.obs_date < target_date)]
     last = retail.groupby(["commodity_id", "region_code"], as_index=False).last()
     rows = last.rename(columns={"obs_date": "anchor_date", "price": "anchor_price"}).assign(target_date=target_date)
+    rows = rows[(target_date - rows.anchor_date).dt.days <= MAX_ANCHOR_AGE_DAYS]
+    if rows.empty:
+        return rows
     return build_features(rows, frames)

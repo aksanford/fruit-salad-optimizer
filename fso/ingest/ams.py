@@ -4,9 +4,11 @@ Auth is HTTP basic with the API key as the username and an empty password.
 Field names differ between reports, so rows are read through `_pick` with several candidate names.
 Run `fso ams-sample 3324` once with a real key to confirm the field names for each report you add.
 """
+import re
 from datetime import date, datetime, timedelta
 
 import httpx
+from sqlalchemy import text
 
 from fso import catalog
 from fso.config import settings
@@ -16,11 +18,13 @@ from fso.ingest.base import SkipSource, last_obs_date
 DATE_FIELDS = ("report_date", "report_end_date", "published_date", "report_begin_date")
 REGION_FIELDS = ("region", "region_name", "market_location_name", "market", "city_name")
 COMMODITY_FIELDS = ("commodity", "commodity_name")
-UNIT_FIELDS = ("unit", "package", "pkg", "unit_of_sale")
+VARIETY_FIELDS = ("variety", "var", "variety_name")
+UNIT_FIELDS = ("unit", "package", "pkg", "unit_of_sale", "item_size")
 AVG_FIELDS = ("weighted_avg_price", "wtd_avg_price", "weighted_average", "avg_price", "price_avg", "mostly_avg")
-LOW_FIELDS = ("price_min", "low_price", "price_low")
-HIGH_FIELDS = ("price_max", "high_price", "price_high")
-COUNT_FIELDS = ("store_count", "number_of_stores", "stores")
+LOW_FIELDS = ("price_min", "low_price", "price_low", "low_price_min")
+HIGH_FIELDS = ("price_max", "high_price", "price_high", "high_price_max")
+COUNT_FIELDS = ("store_count", "number_of_stores", "stores", "number_of_ads", "num_ads", "ad_count")
+ORGANIC_FIELDS = ("organic", "organic_conventional", "production_method", "type")
 
 
 def _pick(row: dict, names: tuple[str, ...]):
@@ -50,39 +54,112 @@ def _date(v) -> date | None:
 
 
 def flatten(payload) -> list[dict]:
-    """MARS returns {'results': [...]} or, with allSections, a list of sections each holding results."""
+    """MARS returns {'results': [...]} or, with allSections, a list of sections each holding results.
+    The section name is kept on each row as `_section` (it can say whether the rows are organic)."""
     if isinstance(payload, dict):
         return list(payload.get("results", []))
     rows = []
     for section in payload:
-        rows += section.get("results", []) if isinstance(section, dict) else []
+        if isinstance(section, dict):
+            name = section.get("reportSection") or section.get("section") or ""
+            rows += [{**r, "_section": name} for r in section.get("results", []) if isinstance(r, dict)]
     return rows
 
 
-def _match_commodity(name: str, unit: str) -> str | None:
-    name, unit = name.upper().strip(), unit.upper().strip()
+_WEIGHT = re.compile(r"^(?:(\d+(?:\.\d+)?)\s*)?(LB|LBS|POUND|POUNDS|OZ|OUNCE|OUNCES)\b")
+
+
+def parse_pack(unit: str) -> tuple[str, float | None] | None:
+    """AMS unit text -> (pack label, pounds per pack). 'each' has no weight. Unknown packs -> None.
+
+    'per lb' -> ('lb', 1.0); '3 lb bag' -> ('3lb', 3.0); '16 oz package' -> ('16oz', 1.0); 'each' -> ('each', None).
+    Packs given by volume or count ('1 pint (11-12 oz cntr)', '3 count filmbag') are rejected: their weight is not exact.
+    """
+    u = unit.upper().strip()
+    if u in ("EACH", "PER EACH", "EA"):
+        return ("each", None)
+    u = re.sub(r"^PER\s+", "", u)
+    m = _WEIGHT.match(u)
+    if not m:
+        return None
+    qty = float(m.group(1)) if m.group(1) else 1.0
+    is_oz = m.group(2).startswith("O")
+    lbs = qty / 16 if is_oz else qty
+    if qty == 1 and not is_oz and not m.group(1):
+        label = "lb"
+    else:
+        label = f"{m.group(1) or '1'}{'oz' if is_oz else 'lb'}"
+    return (label, lbs)
+
+
+def match_commodity(name: str, variety: str) -> str | None:
+    name, variety = name.upper().strip(), variety.upper().strip()
     for c in catalog.COMMODITIES:
-        if name in c.ams_names and (not c.ams_units or any(u in unit for u in c.ams_units)):
-            return c.slug
+        for m in c.ams:
+            if name == m.commodity and (not m.varieties or variety in m.varieties):
+                return c.slug
     return None
 
 
-def parse_rows(rows: list[dict], price_type: str, slug: str) -> list[dict]:
-    """Map raw MARS rows to price_observation dicts (without commodity_id). Unmapped rows are dropped."""
+def _is_organic(r: dict) -> bool:
+    if "ORGANIC" in str(r.get("_section", "")).upper():
+        return True
+    v = str(_pick(r, ORGANIC_FIELDS) or "").upper()
+    return v in ("Y", "YES", "TRUE", "ORGANIC")
+
+
+def parse_rows(rows: list[dict], price_type: str, slug: str, reasons: dict | None = None) -> list[dict]:
+    """Map raw MARS rows to price_observation dicts (without commodity_id). Unmapped rows are dropped;
+    pass a dict as `reasons` to count why (used by `fso ams-audit`).
+
+    Prices are converted to the commodity's canonical unit when the pack has a known weight
+    (e.g. a 5 lb bag of russets at $3.49 is stored as $0.698/lb). The pack stays in `variant`, because
+    bagged produce is cheaper per pound than loose, so different packs are never averaged together.
+    """
     out = []
+
+    def drop(why: str, key=None):
+        if reasons is not None:
+            bucket = reasons.setdefault(why, {})
+            bucket[key] = bucket.get(key, 0) + 1
+
     for r in rows:
         d = _date(_pick(r, DATE_FIELDS))
-        region = catalog.AMS_REGION_NAMES.get(str(_pick(r, REGION_FIELDS) or "").upper().strip())
-        commodity = _match_commodity(str(_pick(r, COMMODITY_FIELDS) or ""), str(_pick(r, UNIT_FIELDS) or ""))
-        price = _num(_pick(r, AVG_FIELDS))
-        if not (d and region and commodity and price):
+        if not d:
+            drop("no_date")
             continue
-        organic = str(r.get("organic", "")).upper() in ("Y", "YES", "TRUE", "ORGANIC")
-        variant = "|".join(filter(None, ["organic" if organic else "conventional", str(r.get("variety") or "")]))
+        region_raw = str(_pick(r, REGION_FIELDS) or "").upper().strip()
+        region = catalog.AMS_REGION_NAMES.get(region_raw)
+        if not region:
+            drop("region_not_mapped", region_raw)
+            continue
+        name = str(_pick(r, COMMODITY_FIELDS) or "")
+        variety = str(_pick(r, VARIETY_FIELDS) or "")
+        commodity = match_commodity(name, variety)
+        if not commodity:
+            drop("commodity_not_in_catalog", f"{name.upper()} | {variety.upper()}")
+            continue
+        unit = str(_pick(r, UNIT_FIELDS) or "")
+        pack = parse_pack(unit)
+        if not pack:
+            drop("pack_not_understood", f"{commodity} | {unit}")
+            continue
+        price = _num(_pick(r, AVG_FIELDS))
+        if not price:
+            drop("no_price", commodity)
+            continue
+        label, lbs = pack
+        c = catalog.COMMODITY_BY_SLUG[commodity]
+        factor = c.unit_lb / lbs if lbs else 1.0   # 'each' stays per item
+        low, high = _num(_pick(r, LOW_FIELDS)), _num(_pick(r, HIGH_FIELDS))
+        variant = "|".join(["organic" if _is_organic(r) else "conventional", variety.lower(), label])
         count = _num(_pick(r, COUNT_FIELDS))
         out.append(dict(source=f"ams_{slug}", price_type=price_type, slug=commodity, region_code=region,
-                        obs_date=d, variant=variant, price=price, price_low=_num(_pick(r, LOW_FIELDS)),
-                        price_high=_num(_pick(r, HIGH_FIELDS)), sample_n=int(count) if count else None, raw=r))
+                        obs_date=d, variant=variant, price=round(price * factor, 4),
+                        price_low=round(low * factor, 4) if low else None,
+                        price_high=round(high * factor, 4) if high else None,
+                        sample_n=int(count) if count else None, raw=r))
+        drop("kept", f"{commodity} | {variant}")
     return out
 
 
@@ -107,6 +184,9 @@ def ingest() -> tuple[int, int]:
     total, changed = 0, 0
     with tx() as conn:
         ids = commodity_ids(conn)
+        # Rows written by v0.1 had no pack in `variant` and treated bag prices as per-lb prices.
+        # Drop them once so the next fetch re-downloads the full history with the corrected parser.
+        conn.execute(text("DELETE FROM price_observation WHERE source LIKE 'ams_%' AND variant NOT LIKE '%|%|%'"))
     for slug, price_type in catalog.AMS_REPORTS:
         last = last_obs_date("price_observation", f"ams_{slug}")
         start = today - timedelta(days=365 * settings.history_years) if last is None else last - timedelta(days=14)

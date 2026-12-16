@@ -1,7 +1,10 @@
 from datetime import date
 
 from fso.ingest import ams, bls, eia, weather
+from fso import store_range
 from fso.model import rate_price
+
+import numpy as np
 
 
 def test_bls_parse_skips_annual_and_missing():
@@ -20,21 +23,46 @@ def test_bls_series_ids_cover_regions():
     assert ids["APU0400711211"] == ("bananas", "W")
 
 
-def test_ams_parse_maps_region_commodity_and_filters_units():
+def test_ams_parse_maps_region_commodity_variety_and_pack():
+    base = {"report_date": "12/04/2026", "region": "SOUTHEAST U.S.", "organic": "N"}
     rows = [
-        {"report_date": "12/12/2026", "region": "SOUTHEAST U.S.", "commodity": "Bananas", "unit": "per pound",
-         "organic": "N", "weighted_avg_price": "0.54", "price_min": "0.39", "price_max": "0.69", "store_count": "1234"},
-        {"report_date": "12/12/2026", "region": "NATIONAL", "commodity": "Bananas", "unit": "each",  # wrong unit
-         "weighted_avg_price": "0.25"},
-        {"report_date": "12/12/2026", "region": "MARS", "commodity": "Bananas", "unit": "per pound",  # unknown region
-         "weighted_avg_price": "0.50"},
+        {**base, "commodity": "Bananas", "unit": "per lb", "wtd_avg_price": "0.54", "price_min": "0.39",
+         "price_max": "0.69", "store_count": "1234"},
+        # a 5 lb bag is $0.698/lb, not $3.49/lb (v0.1 matched "LB" inside "5 LB BAG")
+        {**base, "commodity": "Potatoes", "variety": "RUSSET", "unit": "5 lb bag", "wtd_avg_price": "3.49"},
+        {**base, "commodity": "Potatoes", "variety": "ROUND RED", "unit": "per lb", "wtd_avg_price": "0.97"},  # not white
+        {**base, "commodity": "Apples", "variety": "Honeycrisp", "unit": "per lb", "wtd_avg_price": "1.86"},  # not Red Delicious
+        {**base, "commodity": "Strawberries", "unit": "1 lb package", "wtd_avg_price": "3.74"},  # -> per 12 oz
+        {**base, "commodity": "Lettuce", "variety": "Iceberg", "unit": "each", "wtd_avg_price": "1.96"},
+        {**base, "commodity": "Blueberries", "unit": "1 pint (11-12 oz cntr w/ lid)", "wtd_avg_price": "3.64"},
+        {**base, "region": "HAWAII U.S.", "commodity": "Bananas", "unit": "per lb", "wtd_avg_price": "0.99"},
     ]
-    out = ams.parse_rows(ams.flatten([{"results": rows}]), "retail_advertised", "3324")
-    assert len(out) == 1
-    r = out[0]
-    assert (r["slug"], r["region_code"], r["obs_date"], r["price"], r["sample_n"]) == (
-        "bananas", "AMS_SOUTHEAST", date(2026, 12, 12), 0.54, 1234)
-    assert r["variant"] == "conventional"
+    reasons = {}
+    out = ams.parse_rows(ams.flatten([{"reportSection": "Report Detail", "results": rows}]), "retail_advertised",
+                         "3324", reasons)
+    got = {(r["slug"], r["variant"]): r for r in out}
+    assert set(got) == {("bananas", "conventional||lb"), ("potatoes_white", "conventional|russet|5lb"),
+                        ("strawberries", "conventional||1lb"), ("lettuce_iceberg", "conventional|iceberg|each")}
+    b = got[("bananas", "conventional||lb")]
+    assert (b["region_code"], b["obs_date"], b["price"], b["price_low"], b["sample_n"]) == (
+        "AMS_SOUTHEAST", date(2026, 12, 4), 0.54, 0.39, 1234)
+    assert got[("potatoes_white", "conventional|russet|5lb")]["price"] == 0.698
+    assert got[("strawberries", "conventional||1lb")]["price"] == round(3.74 * 0.75, 4)
+    assert "HAWAII U.S." in reasons["region_not_mapped"]
+
+
+def test_ams_organic_section():
+    rows = [{"report_date": "12/04/2026", "region": "NATIONAL", "commodity": "Bananas", "unit": "per lb",
+             "wtd_avg_price": "0.78"}]
+    out = ams.parse_rows(ams.flatten([{"reportSection": "National Organic Summary", "results": rows}]),
+                         "retail_advertised", "3324")
+    assert out[0]["variant"].startswith("organic") and out[0]["region_code"] == "US"
+
+
+def test_parse_pack():
+    assert ams.parse_pack("per lb") == ("lb", 1.0)
+    assert ams.parse_pack("24 oz bag") == ("24oz", 1.5)
+    assert ams.parse_pack("3 count filmbag") is None
 
 
 def test_weather_parse():
@@ -47,6 +75,25 @@ def test_weather_parse():
 def test_eia_parse():
     payload = {"response": {"data": [{"period": "2026-12-08", "series": "EMD_EPD2D_PTE_NUS_DPG", "value": 3.71}]}}
     assert eia.parse(payload)[0]["region_code"] == "US"
+
+
+def test_store_band_adds_spreads_in_quadrature():
+    lo, hi = store_range.band(0.64, 0.65, 0.66, 0.08, 0.10)
+    assert round(lo, 4) == round(0.65 * np.exp(-np.hypot(0.08, np.log(0.65 / 0.64))), 4)
+    assert hi > 0.65 * np.exp(0.10)
+    # no store spread -> the model band itself
+    assert np.allclose(store_range.band(0.64, 0.65, 0.66, 0, 0), (0.64, 0.66))
+
+
+def test_store_spread_uses_only_rows_with_a_range():
+    import pandas as pd
+    prices = pd.DataFrame({
+        "price_type": "retail_advertised", "commodity_id": 1, "region_code": ["AMS_MIDWEST", "AMS_MIDWEST", "US"],
+        "obs_date": pd.to_datetime(["2026-11-06", "2026-11-13", "2026-11-13"]), "variant": "conventional||lb",
+        "price": [0.60, 0.59, 0.59], "price_low": [0.50, 0.59, 0.40], "price_high": [0.70, 0.59, 0.90]})
+    s = store_range.ad_spreads(prices)
+    assert len(s) == 1  # single-price week and the national row are skipped
+    assert np.isclose(s.down.iloc[0], np.log(0.6 / 0.5))
 
 
 def test_rate_price():
