@@ -19,7 +19,7 @@ def init_db():
 
 @app.command()
 def ingest(source: list[str] = typer.Option(None, help="bls_ap, bls_cpi, ams, open_meteo, eia (default: all)"),
-           full: bool = typer.Option(False, help="re-fetch all AMS history (once, after adding an item)")):
+           full: bool = typer.Option(False, help="AMS: fetch history for items added to catalog.py (rerun to resume)")):
     from fso.pipeline import ingest_all
     typer.echo(f"rows changed: {ingest_all(source, full_ams=full)}")
 

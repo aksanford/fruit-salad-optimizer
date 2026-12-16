@@ -236,10 +236,20 @@ def list_reports() -> list[dict]:
     return r.json()
 
 
+def _furthest_behind(source: str, ids: dict[str, int]) -> date | None:
+    """Oldest of the catalog items' newest AMS rows; None if any catalog item has no rows yet."""
+    with tx() as conn:
+        last = dict(conn.execute(text("""SELECT commodity_id, max(obs_date) FROM price_observation
+                                         WHERE source = :s GROUP BY 1"""), {"s": source}).all())
+    dates = [last.get(ids[c.slug]) for c in catalog.COMMODITIES]
+    return None if any(d is None for d in dates) else min(dates)
+
+
 def ingest(full: bool = False) -> tuple[int, int]:
-    """Weekly AMS ads since the last report we have. `full=True` re-fetches the whole history window, which is
-    needed once after adding an item to catalog.py (the report holds every item, so resuming from the last
-    date would never fetch the new item's older weeks)."""
+    """Weekly AMS ads since the last report we have. After adding an item to catalog.py, run once with
+    `full=True`: the report holds every item, so resuming from the newest row would never fetch the new item's
+    older weeks. `full` starts from the item that is furthest behind (the start of history for an item with no
+    rows), so an interrupted full run resumes where it stopped when run again with `full`."""
     if not settings.ams_api_key:
         raise SkipSource("AMS_API_KEY not set")
     today = date.today()
@@ -250,8 +260,8 @@ def ingest(full: bool = False) -> tuple[int, int]:
         # Drop them once so the next fetch re-downloads the full history with the corrected parser.
         conn.execute(text("DELETE FROM price_observation WHERE source LIKE 'ams_%' AND variant NOT LIKE '%|%|%'"))
     for slug, price_type in catalog.AMS_REPORTS:
-        last = last_obs_date("price_observation", f"ams_{slug}")
-        start = today - timedelta(days=365 * settings.history_years) if last is None or full else last - timedelta(days=14)
+        last = _furthest_behind(f"ams_{slug}", ids) if full else last_obs_date("price_observation", f"ams_{slug}")
+        start = today - timedelta(days=365 * settings.history_years) if last is None else last - timedelta(days=14)
         # fetch in 3-month chunks: a year at once can time out. Each chunk is saved before the next one is
         # fetched, so an interrupted backfill resumes from where it stopped on the next run.
         chunk_start = start
