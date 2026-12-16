@@ -40,6 +40,7 @@ def init_db() -> None:
                 ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category,
                                                  unit = EXCLUDED.unit"""),
                          dict(s=c.slug, n=c.name, c=c.category, u=c.unit))
+        conn.execute(text("UPDATE commodity SET active = (slug = ANY(:s))"), {"s": list(catalog.COMMODITY_BY_SLUG)})
 
 
 def commodity_ids(conn: Connection) -> dict[str, int]:

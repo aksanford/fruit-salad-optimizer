@@ -19,8 +19,8 @@ def test_end_to_end():
     demo.seed(years=4)
     run_id = model.train()
     assert run_id
-    assert model.predict() == 50  # 10 commodities x 5 regions
+    assert model.predict() == 45  # 9 commodities x 5 regions
     client = TestClient(app)
     body = client.get("/check", params={"commodity": "bananas", "price": 0.01, "region": "MW"}).json()
     assert body["verdict"] == "great deal" and body["region"] == "MW"
-    assert len(client.get("/prices", params={"region": "S"}).json()) == 10
+    assert len(client.get("/prices", params={"region": "S"}).json()) == 9

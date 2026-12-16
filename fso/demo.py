@@ -9,8 +9,8 @@ from sqlalchemy import text
 from fso import catalog
 from fso.db import commodity_ids, tx, upsert_covariates, upsert_prices
 
-BASE = {"bananas": 0.62, "oranges_navel": 1.45, "apples_red_delicious": 1.70, "lemons": 2.10, "grapes_thompson": 2.90,
-        "strawberries": 3.40, "potatoes_white": 0.95, "lettuce_iceberg": 1.35, "tomatoes_field": 1.95, "peppers_sweet": 2.40}
+BASE = {"bananas": 0.62, "oranges_navel": 1.45, "lemons": 2.10, "grapefruit": 1.50, "strawberries": 3.40,
+        "potatoes_white": 0.95, "lettuce_iceberg": 1.35, "lettuce_romaine": 2.60, "tomatoes_field": 1.95}
 REGION_MULT = {"US": 1.0, "NE": 1.10, "MW": 0.95, "S": 0.94, "W": 1.05}
 
 

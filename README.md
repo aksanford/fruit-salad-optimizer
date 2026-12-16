@@ -1,17 +1,26 @@
 # Fruit Salad Optimizer
 
 Daily fair-market price predictions for produce, nationally and for each US census region, so a shopper can
-check whether a shelf price is a good deal.
+tell whether a store is overcharging, whether an item is pricey everywhere right now, and which items at a store
+are the best buys today.
 
 ```
-$ fso show --region NE
-Bananas                      $  0.66/lb    normal $0.64-$0.69  (2026-12-15)
-Strawberries                 $  4.53/12oz  normal $4.34-$4.63  (2026-12-15)
-...
-$ curl "localhost:8000/check?commodity=strawberries&price=3.99&region=W"
-{"fair_price": 4.33, "normal_range": [4.18, 4.54], "verdict": "great deal", "vs_fair_price_pct": -7.9, ...}
+$ fso best-buys bananas=0.59 oranges_navel=1.49 lemons=2.49 strawberries=2.99 --category fruit
+== Best buys
+  Strawberries           $2.99/12oz  good value       store: good price (21st pct), item: usual, -19% vs usual
+  Bananas                $0.59/lb    good value       store: good price (22nd pct), item: usual, -12% vs usual
+  Oranges, navel         $1.49/lb    fair             store: typical (39th pct), item: usual, -9% vs usual
+  Lemons                 $2.49/lb    fair             store: above average (81st pct), item: usual, +13% vs usual
+                         -> this store charges more than most: it's likely cheaper elsewhere
 ```
-(Numbers above are from the synthetic demo data, not real prices.)
+
+```
+$ fso show
+Lettuce, iceberg       $ 1.97/lb    normal $1.52-$2.68  +12.7% vs usual (pricier than usual)     (BLS month 2026-10-15)
+Potatoes, white        $ 0.94/lb    normal $0.72-$1.14   -5.3% vs usual (cheaper than usual)     (BLS month 2026-11-15)
+...
+```
+(From a run on real BLS data to November 2026. Strawberries are priced per 12 oz, as BLS does.)
 
 ## How it works
 
@@ -39,6 +48,14 @@ $ curl "localhost:8000/check?commodity=strawberries&price=3.99&region=W"
   against your own shelf prices once you have 30 or more. See [docs/methodology.md](docs/methodology.md).
 - **Verdict.** Your price's percentile among stores: under the 10th is "great deal", 10th-25th "good price",
   25th-75th (the middle half) "typical", 75th-90th "above average", over the 90th "overpriced".
+- **Vs. usual.** Today's fair price against the item's usual price for this time of year, in today's money
+  (food-at-home CPI). The usual price is the median of recent years, with the window chosen by a holdout test.
+  The verdict runs from "unusually cheap" to "unusually pricey".
+- **Best buys.** Shelf prices at one store, ranked by one percentile that combines both questions (store spread
+  and year-to-year spread add in quadrature). The top 5 are the fruit salad. Items that are dear get advice
+  instead: try another store, or skip it.
+- **Items.** Only produce that every source covers: bananas, navel oranges, lemons, grapefruit, strawberries,
+  white potatoes, iceberg and romaine lettuce, field tomatoes. BLS stopped the rest (apples, grapes, peppers...).
 - **No stale anchors.** Items whose last BLS price is more than 100 days old get no prediction
   (BLS has discontinued some series). `fso diagnose` lists every series and whether it is current.
 - **Fallback.** With fewer than 300 training rows the model falls back to "last price ± historical spread".
@@ -79,6 +96,8 @@ set DATABASE_URL=postgresql+psycopg://fso:fso@localhost:5432/fso
 fso init-db
 fso seed-demo          # optional: synthetic data to try everything without keys
 fso train && fso predict && fso show
+fso best-buys bananas=0.59 strawberries=3.99 --region MW   # rank shelf prices at a store
+fso best-buys --category fruit                             # no prices: what's cheap vs usual right now
 fso serve              # API on :8000
 fso worker             # scheduler
 ```
@@ -95,9 +114,12 @@ fso/catalog.py       commodities, regions, series IDs, growing areas: edit here 
 fso/ingest/*.py      one module per source; pure parse() functions + fetch/upsert
 fso/features.py      as-of feature building (shared by training and prediction)
 fso/model.py         train / backtest / calibrate / predict / rate_price
+fso/store_range.py   how far one store's price sits from the average (USDA ad ranges)
+fso/seasonal.py      usual price for the time of year, and how far a normal year strays from it
+fso/best_buys.py     combine store and vs-usual percentiles, rank, advise
 fso/pipeline.py      ingest all -> re-predict if changed
 fso/scheduler.py     APScheduler jobs
-fso/api.py           FastAPI: /prices, /check, /commodities, /regions, /health
+fso/api.py           FastAPI: /prices, /check, /best-buys, /commodities, /regions, /health
 fso/demo.py          synthetic data generator
 ```
 
@@ -110,5 +132,6 @@ fso/demo.py          synthetic data generator
    range is wider. The AMS low/high columns (already stored) can widen the band to a store-level range.
 3. **Finer geography.** BLS publishes a few metro-area average prices. AMS has 6 retail regions. Both fit the
    `region` table (`level='metro'`).
-4. **More items.** Add a `Commodity` to `catalog.py` with its BLS item code and AMS names.
+4. **More items.** Add a `Commodity` to `catalog.py` with its BLS item code and AMS names. Then run
+   `fso ingest --full` once: BLS and weather backfill new series by themselves, but AMS needs the full re-fetch.
 5. **Front end.** A phone-friendly page that calls `/check` (pick item, type price, get a verdict).

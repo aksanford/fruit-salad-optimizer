@@ -2,6 +2,7 @@
 from datetime import date
 
 import httpx
+from sqlalchemy import text
 
 from fso import catalog
 from fso.config import settings
@@ -70,15 +71,30 @@ def _year_window(source: str, table: str) -> tuple[int, int]:
     return start, today.year
 
 
+def _series_with_data() -> set[str]:
+    with tx() as conn:
+        return {r[0] for r in conn.execute(text(
+            "SELECT DISTINCT raw->>'series' FROM price_observation WHERE source = 'bls_ap'")).all()}
+
+
 def ingest_prices() -> tuple[int, int]:
+    """Recent years for series we already have; full history for series we have never fetched (an item just
+    added to catalog.py). Series BLS no longer publishes come back empty and cost one extra request a run."""
     if not settings.bls_api_key:
         raise SkipSource("BLS_API_KEY not set")
     start, end = _year_window("bls_ap", "price_observation")
     mapping = ap_series()
+    have = _series_with_data()
+    new = [s for s in mapping if s not in have]
+    old = [s for s in mapping if s in have]
     rows = []
     with tx() as conn:
         ids = commodity_ids(conn)
-    for parsed in _fetch_all(list(mapping), start, end):
+    batches = [(old, start)] if old else []
+    if new:
+        batches.append((new, date.today().year - settings.history_years))
+    parsed_all = (p for ids_, y0 in batches for p in _fetch_all(ids_, y0, end))
+    for parsed in parsed_all:
         for sid, pts in parsed.items():
             slug, region = mapping[sid]
             factor = catalog.COMMODITY_BY_SLUG[slug].bls_factor

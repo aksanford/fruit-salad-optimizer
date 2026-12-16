@@ -1,11 +1,13 @@
 """Read-only HTTP API. Run with `uvicorn fso.api:app` (or `fso serve`)."""
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from fso import best_buys as BB
 from fso.db import tx
 from fso.model import rate_price
 
-app = FastAPI(title="Fruit Salad Optimizer", version="0.1.0")
+app = FastAPI(title="Fruit Salad Optimizer", version="0.3.0")
 
 
 @app.get("/health")
@@ -19,7 +21,7 @@ def health():
 @app.get("/commodities")
 def commodities():
     with tx() as conn:
-        return [dict(r) for r in conn.execute(text("SELECT slug, name, category, unit FROM commodity ORDER BY slug")).mappings()]
+        return [dict(r) for r in conn.execute(text("SELECT slug, name, category, unit FROM commodity WHERE active ORDER BY slug")).mappings()]
 
 
 @app.get("/regions")
@@ -45,16 +47,40 @@ def prices(region: str = "US", commodity: str | None = None):
 
 @app.get("/check")
 def check(commodity: str, price: float = Query(gt=0), region: str = "US"):
-    """Is this shelf price a good deal? Price must be in the commodity's unit (see /commodities)."""
-    with tx() as conn:
-        row = conn.execute(text("SELECT * FROM latest_prediction WHERE commodity = :c AND region_code IN (:r, 'US') "
-                                f"AND target_date >= current_date - {MAX_PREDICTION_AGE_DAYS} "
-                                "ORDER BY (region_code = :r) DESC LIMIT 1"), {"c": commodity, "r": region}).mappings().first()
+    """Is this shelf price a good deal? Price must be in the commodity's unit (see /commodities).
+
+    Answers both questions: is this store overcharging (verdict, store_percentile), and is the item pricey
+    right now compared with its usual price for the time of year (usual_verdict, usual_percentile)."""
+    row = BB.latest_rows(region).get(commodity)
     if not row:
         raise HTTPException(404, f"no current prediction for {commodity} (see `fso diagnose` for data gaps)")
-    p10, p50, p90 = float(row["p10"]), float(row["p50"]), float(row["p90"])
-    low = float(row["store_low"]) if row["store_low"] is not None else p10
-    high = float(row["store_high"]) if row["store_high"] is not None else p90
+    p10, p50, p90 = row["p10"], row["p50"], row["p90"]
+    low = row["store_low"] if row["store_low"] is not None else p10
+    high = row["store_high"] if row["store_high"] is not None else p90
     return {"commodity": commodity, "unit": row["unit"], "region": row["region_code"], "as_of": row["target_date"],
             "based_on_bls_month": row["anchor_date"], "your_price": price, "fair_price": p50,
-            "normal_range": [low, high], "fair_price_uncertainty": [p10, p90], **rate_price(price, low, p50, high)}
+            "normal_range": [low, high], "fair_price_uncertainty": [p10, p90], **rate_price(price, low, p50, high),
+            **{k: v for k, v in BB.assess(row, price).items() if k not in (
+                "commodity", "name", "category", "unit", "region", "fair_price", "your_price", "verdict",
+                "store_percentile", "vs_fair_price_pct")}}
+
+
+class ShelfPrices(BaseModel):
+    prices: dict[str, float] = Field(description="commodity slug -> shelf price in its unit (see /commodities)")
+    region: str = "US"
+    top: int = Field(5, ge=1)
+    category: str | None = Field(None, description="'fruit' or 'vegetable' to rank only those")
+
+
+@app.post("/best-buys")
+def best_buys(body: ShelfPrices):
+    """The fruit salad optimizer: rank the items you priced at one store, best value first."""
+    if any(p <= 0 for p in body.prices.values()):
+        raise HTTPException(422, "prices must be positive")
+    return BB.rank(BB.latest_rows(body.region), body.prices, body.top, body.category)
+
+
+@app.get("/best-buys")
+def best_buys_season(region: str = "US", top: int = Query(5, ge=1), category: str | None = None):
+    """Without shelf prices: which items are cheapest compared with their usual price for the time of year."""
+    return BB.rank(BB.latest_rows(region), None, top, category)
