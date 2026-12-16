@@ -5,6 +5,7 @@ Field names differ between reports, so rows are read through `_pick` with severa
 Run `fso ams-sample 3324` once with a real key to confirm the field names for each report you add.
 """
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import httpx
@@ -209,12 +210,24 @@ def parse_rows(rows: list[dict], price_type: str, slug: str, reasons: dict | Non
     return out
 
 
-def fetch_report(slug: str, start: date, end: date) -> list[dict]:
+def fetch_report(slug: str, start: date, end: date, attempts: int = 4) -> list[dict]:
+    """One date range of a report. MARS is slow on big ranges, so time-outs and 5xx errors are retried with
+    a growing pause (5, 10, 20 s) before giving up."""
     q = f"report_begin_date={start:%m/%d/%Y}:{end:%m/%d/%Y}"
-    r = httpx.get(f"{settings.ams_url}/{slug}", params={"q": q, "allSections": "true"},
-                  auth=(settings.ams_api_key, ""), timeout=settings.http_timeout)
-    r.raise_for_status()
-    return flatten(r.json())
+    for attempt in range(attempts):
+        try:
+            r = httpx.get(f"{settings.ams_url}/{slug}", params={"q": q, "allSections": "true"},
+                          auth=(settings.ams_api_key, ""), timeout=max(settings.http_timeout, 180.0))
+            if r.status_code < 500:
+                r.raise_for_status()
+                return flatten(r.json())
+            err: Exception = httpx.HTTPStatusError(f"{r.status_code}", request=r.request, response=r)
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            err = e
+        if attempt == attempts - 1:
+            raise err
+        time.sleep(5 * 2 ** attempt)
+    return []
 
 
 def list_reports() -> list[dict]:
@@ -236,10 +249,11 @@ def ingest() -> tuple[int, int]:
     for slug, price_type in catalog.AMS_REPORTS:
         last = last_obs_date("price_observation", f"ams_{slug}")
         start = today - timedelta(days=365 * settings.history_years) if last is None else last - timedelta(days=14)
-        # fetch in 1-year chunks to keep responses small
+        # fetch in 3-month chunks: a year at once can time out. Each chunk is saved before the next one is
+        # fetched, so an interrupted backfill resumes from where it stopped on the next run.
         chunk_start = start
         while chunk_start <= today:
-            chunk_end = min(chunk_start + timedelta(days=365), today)
+            chunk_end = min(chunk_start + timedelta(days=91), today)
             parsed = parse_rows(fetch_report(slug, chunk_start, chunk_end), price_type, slug)
             for p in parsed:
                 p["commodity_id"] = ids[p.pop("slug")]

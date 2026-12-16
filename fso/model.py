@@ -97,14 +97,18 @@ def train() -> int:
     if df.empty:
         raise RuntimeError("no retail price history yet; run ingest (or `fso seed-demo`) first")
     metrics = evaluate(df)
+    slug_of = dict(zip(frames["commodities"].commodity_id, frames["commodities"].slug))
     bundle = _fit(df)
     bundle.band_scale = metrics.get("band_scale", 1.0)
     metrics["train_rows"] = len(df)
     spreads = SR.ad_spreads(frames["prices"])
-    metrics["store_spread_holdout"] = SR.holdout_check(spreads, df.target_date.max() - pd.Timedelta(days=HOLDOUT_DAYS))
-    bundle.store = SR.calibrate(_shelf_with_predictions(frames, bundle), SR.estimate(spreads))
-    metrics["store_spread"] = {"pooled_down": round(bundle.store.pooled[0], 4), "pooled_up": round(bundle.store.pooled[1], 4),
-                               "commodities_with_own_spread": len(bundle.store.by_commodity),
+    years, metrics["store_spread_holdout"] = SR.choose_window(spreads)
+    bundle.store = SR.calibrate(_shelf_with_predictions(frames, bundle), SR.estimate(spreads, years))
+    metrics["store_spread"] = {"window_years": years or "all", "pooled_down": round(bundle.store.pooled[0], 4),
+                               "pooled_up": round(bundle.store.pooled[1], 4),
+                               "by_commodity": {slug_of.get(c, c): {"down": round(d, 4), "up": round(u, 4),
+                                                                    **bundle.store.fit.get(c, {})}
+                                                for c, (d, u) in bundle.store.by_commodity.items()},
                                **bundle.store.calibration}
     log.info("trained %s on %d rows: %s", bundle.kind, len(df), metrics)
     with tx() as conn:

@@ -5,42 +5,57 @@ narrow (BLS averages thousands of price quotes), so on its own it calls a price 
 "overpriced" even though stores routinely differ from each other by more than that. A shopper needs a
 second ingredient: how much prices differ *between stores* in the same region and week.
 
-Where the numbers come from (see docs/methodology.md for the long version):
+Where the numbers come from (docs/methodology.md has the long version):
 
-1. Store spread, from USDA AMS advertised prices. For every region and week, AMS reports the lowest and the
-   highest price any retailer advertised, and the average. Only rows with at least two different prices
-   carry information about differences between stores, so rows with one price are skipped. For each row:
-       down = log(average / lowest),   up = log(highest / average)
-   The spread for a commodity is the median `down` and the median `up` over all its region-weeks
-   (each region-week counts once). Median, so one odd week can't move it.
+1. USDA AMS reports, for each region and week, the lowest and highest advertised price and how many stores
+   advertised. The gap between cheapest and dearest is not itself an 80% range: the more stores advertise,
+   the further apart the two extremes get, just by chance. So we model it. If one store's log price varies
+   with standard deviation sigma, the expected gap between the cheapest and dearest of m independent
+   prices is sigma * d2(m), where d2 is a textbook constant (the expected range of m standard normal draws).
+   Stores of one chain share an ad, so m = stores / c, where c is "stores per independent price".
+   For each commodity we pick the c and sigma that best explain the observed gaps across all region-weeks
+   (with few and with many stores). sigma is then the store-to-store spread.
 
-2. Uncertainty about the fair price itself: the model's calibrated p10 and p50 and p90.
+2. An 80% range for one store is +-1.2816 sigma (the 10th to 90th percentile of a normal distribution). Sales
+   pull prices down more than they push them up, so the width is split below/above the average in the same
+   proportion as the typical gap to the cheapest vs. the dearest ad.
 
-3. The two add up as independent sources of variation (squares add):
-       store_low  = p50 * exp(-sqrt(down^2 + log(p50/p10)^2))
-       store_high = p50 * exp(+sqrt(up^2   + log(p90/p50)^2))
+3. Which years to learn from is chosen by a holdout test, not by hand: each candidate window (1, 2, 3 years,
+   all) is fitted on data before the last year and scored on how well it predicts the gaps seen in the last year.
 
-4. Check and calibrate against real shelf prices. When at least MIN_SHELF_FOR_CALIBRATION shelf prices
-   exist (from `fso import-csv`), one factor k scales the store spread so that 80% of those prices land
-   inside the range, and the coverage is reported. Until then k = 1 and the range is labelled "not yet
-   verified against shelf prices".
+4. This spread is combined with the model's fair-price uncertainty (squares add, see `band`), and checked and
+   rescaled against real shelf prices once there are MIN_SHELF_FOR_CALIBRATION of them (`calibrate`).
 """
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+from scipy.special import ndtr
 
 from fso.features import advertised_rows
 
 MIN_SHELF_FOR_CALIBRATION = 30
 TARGET_COVERAGE = 0.8
+Z80 = 1.2816                                   # 90th percentile of the standard normal
+WINDOWS_YEARS = (1, 2, 3, None)                # None = all history
+MIN_ROWS = 50                                  # region-weeks needed to fit a commodity on its own
+C_GRID = np.unique(np.round(np.exp(np.linspace(0, np.log(100), 25)), 1))  # stores per independent price, 1..100
+_X = np.linspace(-8, 8, 1601)
+_P = ndtr(_X)[None, :]
+
+
+def d2(m) -> np.ndarray:
+    """Expected range (max - min) of m independent standard normal draws; m may be fractional, m <= 1 -> 0."""
+    m = np.maximum(np.atleast_1d(np.asarray(m, float)), 1.0)
+    return np.trapezoid(1 - _P ** m[:, None] - (1 - _P) ** m[:, None], _X, axis=1)
 
 
 @dataclass
 class StoreSpread:
-    by_commodity: dict = field(default_factory=dict)   # commodity_id -> (down, up), log units
-    pooled: tuple = (0.0, 0.0)                           # used for commodities with no usable AMS ranges
-    n_rows: dict = field(default_factory=dict)          # commodity_id -> region-weeks used
+    by_commodity: dict = field(default_factory=dict)   # commodity_id -> (down, up) 80% half-widths, log units
+    pooled: tuple = (0.0, 0.0)                           # for commodities with too few AMS rows
+    fit: dict = field(default_factory=dict)             # commodity_id -> {sigma, c, rows}
+    window_years: int | None = None
     scale: float = 1.0                                   # k, from shelf-price calibration
     calibration: dict = field(default_factory=dict)
 
@@ -50,47 +65,94 @@ class StoreSpread:
 
 
 def ad_spreads(prices: pd.DataFrame) -> pd.DataFrame:
-    """One row per AMS region-week with a real low-high range: commodity_id, obs_date, down, up."""
+    """One row per AMS region-week with a low, high and store count: commodity_id, obs_date, gap, n, down, up."""
+    cols = ["commodity_id", "region_code", "obs_date", "gap", "n", "down", "up"]
     a = advertised_rows(prices)
-    if a.empty or "price_low" not in a:
-        return pd.DataFrame(columns=["commodity_id", "obs_date", "down", "up"])
-    a = a[a.region_code.str.startswith("AMS_") & a.price_low.notna() & a.price_high.notna()]
-    a = a[(a.price_low < a.price_high) & (a.price_low <= a.price) & (a.price <= a.price_high) & (a.price_low > 0)]
-    return a.assign(down=np.log(a.price / a.price_low), up=np.log(a.price_high / a.price))[
-        ["commodity_id", "region_code", "obs_date", "down", "up"]]
+    if a.empty or "price_low" not in a or "sample_n" not in a:
+        return pd.DataFrame(columns=cols)
+    a = a[a.region_code.str.startswith("AMS_") & a.price_low.notna() & a.price_high.notna() & a.sample_n.notna()]
+    a = a[(a.price_low > 0) & (a.price_low <= a.price) & (a.price <= a.price_high)]
+    return a.assign(gap=np.log(a.price_high / a.price_low), n=a.sample_n.astype(float),
+                    down=np.log(a.price / a.price_low), up=np.log(a.price_high / a.price))[cols]
 
 
-def estimate(spreads: pd.DataFrame) -> StoreSpread:
+def fit_sigma(gap: np.ndarray, n: np.ndarray) -> tuple[float, float]:
+    """(sigma, c) that best explain observed gaps: gap ~ sigma * d2(n / c). Least absolute error, so a few
+    odd weeks don't dominate; for each c, sigma is the median of gap / d2."""
+    best = None
+    for c in C_GRID:
+        dd = d2(n / c)
+        ok = dd > 0
+        if not ok.any():
+            continue
+        sigma = float(np.median(gap[ok] / dd[ok]))
+        err = float(np.abs(gap - sigma * dd).sum())
+        if best is None or err < best[0]:
+            best = (err, sigma, float(c))
+    return (best[1], best[2]) if best else (0.0, 1.0)
+
+
+def _window(s: pd.DataFrame, end: pd.Timestamp, years: int | None) -> pd.DataFrame:
+    s = s[s.obs_date <= end]
+    return s if years is None else s[s.obs_date > end - pd.DateOffset(years=years)]
+
+
+def estimate(spreads: pd.DataFrame, years: int | None = None, end: pd.Timestamp | None = None) -> StoreSpread:
     if spreads.empty:
         return StoreSpread()
-    med = spreads.groupby("commodity_id")[["down", "up"]].median()
-    return StoreSpread(
-        by_commodity={int(c): (float(r.down), float(r.up)) for c, r in med.iterrows()},
-        pooled=(float(spreads.down.median()), float(spreads.up.median())),
-        n_rows={int(c): int(n) for c, n in spreads.groupby("commodity_id").size().items()},
-    )
+    end = end if end is not None else spreads.obs_date.max()
+    s = _window(spreads, end, years)
+    out = StoreSpread(window_years=years)
+
+    def halves(g: pd.DataFrame) -> tuple[tuple[float, float], float, float]:
+        sigma, c = fit_sigma(g.gap.to_numpy(), g.n.to_numpy())
+        md, mu = g.down.median(), g.up.median()
+        share_down = md / (md + mu) if md + mu > 0 else 0.5
+        width = 2 * Z80 * sigma
+        return (float(width * share_down), float(width * (1 - share_down))), sigma, c
+
+    for cid, g in s.groupby("commodity_id"):
+        if len(g) >= MIN_ROWS:
+            out.by_commodity[int(cid)], sigma, c = halves(g)
+            out.fit[int(cid)] = {"sigma": round(sigma, 4), "stores_per_price": c, "rows": int(len(g))}
+    if len(s) >= MIN_ROWS:
+        out.pooled = halves(s)[0]
+    return out
 
 
-def holdout_check(spreads: pd.DataFrame, cutoff: pd.Timestamp) -> dict:
-    """Estimate the spread on weeks before `cutoff`, then look at later weeks.
+def _score(est: StoreSpread, test: pd.DataFrame) -> dict:
+    """How well a fitted spread predicts the gaps in `test`: median observed/predicted gap (1.0 is right)."""
+    sig = np.array([est.fit.get(int(c), {}).get("sigma", np.nan) for c in test.commodity_id])
+    cc = np.array([est.fit.get(int(c), {}).get("stores_per_price", np.nan) for c in test.commodity_id])
+    ok = ~np.isnan(sig)
+    pred = sig[ok] * d2(test.n.to_numpy()[ok] / cc[ok])
+    obs = test.gap.to_numpy()[ok]
+    good = pred > 0
+    if not good.any():
+        return {"rows": 0, "median_obs_over_pred": None, "error": np.inf}
+    ratio = obs[good] / pred[good]
+    return {"rows": int(good.sum()), "median_obs_over_pred": round(float(np.median(ratio)), 3),
+            "share_obs_above_pred": round(float(np.mean(obs[good] > pred[good])), 3),
+            "error": float(np.mean(np.abs(obs[good] - pred[good])))}
 
-    If the spread is a stable property of the market, about half of the later weeks should have their cheapest
-    ad below the estimated lower edge (it is a median), and likewise for the dearest ad. Far from 50% means
-    the spread has drifted and needs a shorter estimation window.
-    """
-    train, test = spreads[spreads.obs_date <= cutoff], spreads[spreads.obs_date > cutoff]
-    if train.empty or test.empty:
-        return {"note": "not enough AMS range history for a holdout check"}
-    est = estimate(train)
-    d = np.array([est.get(c)[0] for c in test.commodity_id])
-    u = np.array([est.get(c)[1] for c in test.commodity_id])
-    return {"holdout_region_weeks": int(len(test)),
-            "share_lowest_ad_below_edge": round(float(np.mean(test.down.to_numpy() > d)), 3),
-            "share_highest_ad_above_edge": round(float(np.mean(test.up.to_numpy() > u)), 3),
-            "median_down_train": round(float(train.down.median()), 4),
-            "median_down_holdout": round(float(test.down.median()), 4),
-            "median_up_train": round(float(train.up.median()), 4),
-            "median_up_holdout": round(float(test.up.median()), 4)}
+
+def choose_window(spreads: pd.DataFrame) -> tuple[int | None, dict]:
+    """Fit each candidate window on data before the last year of AMS data, score it on the last year, keep the
+    best. If the market's spread were stable, every window would score about the same."""
+    if spreads.empty:
+        return None, {"note": "no AMS ranges yet"}
+    cutoff = spreads.obs_date.max() - pd.DateOffset(years=1)
+    test = spreads[spreads.obs_date > cutoff]
+    if spreads.obs_date.min() > cutoff - pd.DateOffset(years=1) or test.empty:
+        return None, {"note": "need 2+ years of AMS ranges for a holdout check"}
+    scores = {}
+    for y in WINDOWS_YEARS:
+        sc = _score(estimate(spreads, y, cutoff), test)
+        scores["all" if y is None else f"{y}y"] = sc
+    best = min(scores, key=lambda k: scores[k]["error"])
+    report = {"holdout_from": str(cutoff.date()), "chosen_window": best,
+              **{k: {kk: vv for kk, vv in v.items() if kk != "error"} for k, v in scores.items()}}
+    return (None if best == "all" else int(best[:-1])), report
 
 
 def band(p10, p50, p90, down: float, up: float) -> tuple:

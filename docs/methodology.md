@@ -78,50 +78,67 @@ it is the wrong yardstick for one store's price, and that is why version 0.1 cal
 promotions of over 270 grocery chains. For each item, pack and region (Northeast, Southeast, Midwest,
 South Central, Southwest, Northwest), it reports:
 
-- the **lowest** advertised price,
-- the **highest** advertised price,
-- the **weighted average**, and
-- the **number of ads**.
+- the **price range**, from the lowest to the highest advertised price,
+- the **weighted average** price, and
+- **how many stores** carried the ad.
 
-**Step 1: measure the spread in each week.** For each region and week:
+**Why we can't just use the lowest-to-highest range.** The more stores advertise, the further apart the
+cheapest and dearest are, just by chance. It's like asking for the shortest and tallest person in a room:
+in a room of 300 they are further apart than in a room of 10, even though people are no more varied.
+The real data shows exactly this. For bananas, weeks with few advertising stores have a median
+lowest-to-highest gap of about 2%, while weeks with many stores have a gap of about 57%. So the raw range
+would make the normal range depend on how busy ad week was.
 
-```
-down = log(average / lowest)      how far the cheapest store is below the average
-up   = log(highest / average)     how far the dearest store is above the average
-```
+**Step 1: measure the spread for one store, allowing for the number of stores.** Statistics has a standard
+result for this. If one store's price varies with spread σ (a standard deviation, on a log scale so it
+means a percentage), then the expected gap between the cheapest and dearest of *m* independent prices is
+σ × d2(*m*). Here d2 is a textbook constant: about 1.13 for 2 prices, 2.33 for 5 and 3.08 for 10 (it is
+also used in factory quality control). Stores of one chain usually share one ad, so 300 stores are not 300
+independent prices. We write *m* = stores ÷ *c*, where *c* is "stores per independent price". For each
+item, the app tries values of *c* from 1 to 100 and keeps the *c* and σ that best explain the gaps seen
+in every region and week, both quiet weeks and busy ones. "Best" means the smallest total error, measured
+as absolute differences so a few odd weeks don't dominate. Nothing is set by hand: σ and *c* both come out
+of the data.
 
-Logs make this a percentage, so a $3 item and a $0.60 item can be compared. Weeks where every ad had the
-same price are left out: they usually mean only one chain advertised that week, which tells us nothing
-about differences between stores.
+*Example from the first real run (USDA data through December 2022, 1-year window). `fso diagnose` shows the current values:*
 
-**Step 2: take the typical week.** For each item, the spread is the **median** `down` and the **median**
-`up` over all its region-weeks. We use the median so that one strange week can't move the result. We
-measure down and up separately because the spread is often lopsided: stores cut prices for promotions more
-than they raise them.
+| Item | σ (one store) | Stores per independent price |
+|---|---|---|
+| Bananas | 14.7% | 38 |
+| Potatoes, white | 17.6% | 38 |
+| Field tomatoes | 12.9% | 22 |
+| Lemons | 20.5% | 10 |
+| Strawberries | 19.6% | 22 |
 
-*Example (USDA report, week of 2026-12-04, Northeast, bananas per lb):* lowest $0.59, highest $0.69,
-average $0.60. That gives down = log(0.60/0.59) = 1.7% and up = log(0.69/0.60) = 14%. The median over every
-week and region is what the model uses.
+**Step 2: turn σ into an 80% range.** If store prices spread out like a bell curve, 80% of stores are
+within ±1.28 σ of the average (1.28 is the 90th percentile of the standard normal distribution). Store
+prices are lopsided, though: sales pull prices further below the average than prices rise above it. So
+the total width (2 × 1.28 σ) is split between below and above the average in the same proportion as the
+typical gap from the average to the cheapest ad versus to the dearest ad.
 
-**Step 3: combine with the fair-price uncertainty.** The range has to allow for both "we don't know the
+**Step 3: choose how much history to learn from, by testing.** Spreads change over time. The app fits
+σ and *c* using 1, 2 or 3 years of history, or all of it, ending a year before the newest data. It then
+measures how well each version predicts the gaps actually seen in that last year, and uses the window
+that predicted best. In the first real run, the 1-year window predicted best: its typical predicted gap was within
+8% of what happened. Using all history was off by 14%, because spreads have narrowed over time.
+
+**Step 4: combine with the fair-price uncertainty.** The range has to allow for both "we don't know the
 average exactly" and "stores differ from the average". These are two independent sources of variation, so
 their sizes add as squares (the same rule as for adding independent errors):
 
 ```
-store_low  = fair price * exp( - sqrt(down^2 + log(p50/p10)^2) )
-store_high = fair price * exp( + sqrt(up^2   + log(p90/p50)^2) )
+store_low  = fair price * exp( - sqrt(below^2 + log(p50/p10)^2) )
+store_high = fair price * exp( + sqrt(above^2 + log(p90/p50)^2) )
 ```
+
+*Result in the first real run (December 2026):* the fair price for bananas (US) is $0.65/lb, with a normal range of $0.55 to $0.80. So
+$0.69 is now "typical" rather than "overpriced". In the Northeast the fair price is $0.68 and the range is
+$0.58 to $0.85.
 
 **Verdict.** Below `store_low` is a *great deal*. From there up to the fair price is a *good price*. From
 the fair price up to `store_high` is *typical*. Above `store_high` is *overpriced*.
 
-**Check 1: is the spread stable?** We estimate the spread from older weeks and compare it with the most
-recent year (`store_spread_holdout` in `fso diagnose`). The spreads are medians, so in a stable market about
-half of the new weeks should have their cheapest ad below the estimated lower edge, and half their dearest ad
-above the upper edge. A share far from 50%, or a big gap between `median_down_train` and
-`median_down_holdout`, means the market has changed and the estimate needs a shorter window.
-
-**Check 2: does it match real shelf prices?** This is the check that matters most. The USDA figures are
+**Step 5: check against real shelf prices.** This is the check that matters most. The USDA figures are
 *advertised* prices, which are mostly sale prices, and sale prices spread out differently from regular
 shelf prices. So the store spread is a measured starting point, not the final answer. Once you've recorded
 30 or more real shelf prices (`fso import-csv`, with columns date, commodity, region, price and store), each
@@ -152,6 +169,8 @@ anywhere in the pack name, so a 5 lb bag of potatoes at $3.49 went in as $3.49/l
   grapes mean white seedless (Thompson), potatoes mean russet and round white, tomatoes mean vine-ripe
   slicers, and peppers mean green bell.
 - Organic ads are kept but excluded from the model, because BLS prices conventional produce.
+- USDA's report has two copies of each regional row. Only the "Report by Region" copy carries the price
+  range, so that is the one we keep. The other section is used only for its national rows.
 
 `fso ams-audit` shows exactly which USDA rows were kept and why each of the others was dropped.
 

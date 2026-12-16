@@ -117,15 +117,30 @@ def test_store_band_adds_spreads_in_quadrature():
     assert np.allclose(store_range.band(0.64, 0.65, 0.66, 0, 0), (0.64, 0.66))
 
 
-def test_store_spread_uses_only_rows_with_a_range():
+def test_d2_matches_textbook_constants():
+    # expected range of 2, 5, 10 standard normal draws (control-chart d2 constants)
+    assert np.allclose(store_range.d2([1, 2, 5, 10]), [0.0, 1.128, 2.326, 3.078], atol=2e-3)
+
+
+def test_fit_sigma_recovers_simulated_spread():
+    rng = np.random.default_rng(0)
+    n = rng.integers(10, 400, 800).astype(float)
+    sigma, c = 0.15, 10.0
+    gap = np.array([np.ptp(rng.normal(0, sigma, max(int(k / c), 1))) for k in n])
+    s_hat, c_hat = store_range.fit_sigma(gap, n)
+    assert abs(s_hat - sigma) / sigma < 0.15 and 5 <= c_hat <= 20
+
+
+def test_store_spread_rows():
     import pandas as pd
     prices = pd.DataFrame({
         "price_type": "retail_advertised", "commodity_id": 1, "region_code": ["AMS_MIDWEST", "AMS_MIDWEST", "US"],
         "obs_date": pd.to_datetime(["2026-11-06", "2026-11-13", "2026-11-13"]), "variant": "conventional||lb",
-        "price": [0.60, 0.59, 0.59], "price_low": [0.50, 0.59, 0.40], "price_high": [0.70, 0.59, 0.90]})
+        "price": [0.60, 0.59, 0.59], "price_low": [0.50, 0.59, 0.40], "price_high": [0.70, 0.59, 0.90],
+        "sample_n": [100, 40, 900]})
     s = store_range.ad_spreads(prices)
-    assert len(s) == 1  # single-price week and the national row are skipped
-    assert np.isclose(s.down.iloc[0], np.log(0.6 / 0.5))
+    assert len(s) == 2  # national row skipped; a one-price week is kept (it says the stores agreed)
+    assert np.isclose(s.gap.iloc[0], np.log(0.7 / 0.5))
 
 
 def test_rate_price():
