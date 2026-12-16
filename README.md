@@ -37,8 +37,8 @@ $ curl "localhost:8000/check?commodity=strawberries&price=3.99&region=W"
 - **Store-level normal range.** How far one store's price normally sits from the average, measured from the
   lowest and highest prices in USDA's weekly ad report and combined with the band above. It is checked
   against your own shelf prices once you have 30 or more. See [docs/methodology.md](docs/methodology.md).
-- **Verdict.** Below the normal range is "great deal", up to the fair price (p50) is "good price", up to the
-  top of the normal range is "typical", and above that is "overpriced".
+- **Verdict.** Your price's percentile among stores: under the 10th is "great deal", 10th-25th "good price",
+  25th-75th (the middle half) "typical", 75th-90th "above average", over the 90th "overpriced".
 - **No stale anchors.** Items whose last BLS price is more than 100 days old get no prediction
   (BLS has discontinued some series). `fso diagnose` lists every series and whether it is current.
 - **Fallback.** With fewer than 300 training rows the model falls back to "last price ± historical spread".

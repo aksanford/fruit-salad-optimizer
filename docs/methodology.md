@@ -135,8 +135,32 @@ store_high = fair price * exp( + sqrt(above^2 + log(p90/p50)^2) )
 $0.69 is now "typical" rather than "overpriced". In the Northeast the fair price is $0.68 and the range is
 $0.58 to $0.85.
 
-**Verdict.** Below `store_low` is a *great deal*. From there up to the fair price is a *good price*. From
-the fair price up to `store_high` is *typical*. Above `store_high` is *overpriced*.
+Note what this range means: about 80% of stores charge something in it. It describes what is *common*,
+not what is *fair*. A store at $0.80 is normal for a pricey store, but it is still 23% above the average
+and a worse deal than most. That is why the verdict below is graded.
+
+**Verdict: where your price sits among stores.** The app turns your price into a percentile: the share of
+stores in your region that would charge less. The fair price is the 50th percentile, and the ends of the
+normal range are the 10th and 90th. In between, log prices are treated as a bell curve. Its spread below
+the fair price is set by `store_low` and its spread above by `store_high`, so the lopsidedness measured in
+step 2 carries through. The tiers use only those standard landmarks:
+
+| Your price is... | Percentile among stores | Verdict |
+|---|---|---|
+| below the normal range | under 10th | **great deal** |
+| in the cheapest quarter of stores | 10th to 25th | **good price** |
+| in the middle half of stores (between the quartiles) | 25th to 75th | **typical** |
+| in the dearest quarter, but inside the normal range | 75th to 90th | **above average** |
+| above the normal range | over 90th | **overpriced** |
+
+The 25th and 75th percentiles (the quartiles) are the usual statistical definition of "the middle half",
+so "typical" means what half of all stores charge. No percentage is picked by hand: every boundary comes
+from the fair price and the measured store spread. `/check` returns your percentile
+(`store_percentile`) and the dollar boundaries of every tier (`tiers`).
+
+*Bananas, US, first real run:* great deal under $0.55, good price $0.55–$0.60, typical $0.60–$0.73,
+above average $0.73–$0.80, overpriced over $0.80. So $0.69 is at the 64th percentile ("typical"), and
+$0.76 is "above average".
 
 **Step 5: check against real shelf prices.** This is the check that matters most. The USDA figures are
 *advertised* prices, which are mostly sale prices, and sale prices spread out differently from regular

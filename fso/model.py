@@ -170,14 +170,26 @@ def predict(target: date | None = None) -> int:
     return len(df)
 
 
+# Verdict tiers, as percentiles of what stores in the region charge. 10 and 90 are the edges of the normal
+# range; 25 and 75 are the quartiles, so "typical" is the middle half of stores.
+TIERS = ((10, "great deal"), (25, "good price"), (75, "typical"), (90, "above average"), (100, "overpriced"))
+_Z = {10: -1.2816, 25: -0.6745, 75: 0.6745, 90: 1.2816}
+
+
 def rate_price(price: float, low: float, fair: float, high: float) -> dict:
-    """low/high are the store-level normal range, fair is p50."""
-    if price < low:
-        verdict = "great deal"
-    elif price <= fair:
-        verdict = "good price"
-    elif price <= high:
-        verdict = "typical"
-    else:
-        verdict = "overpriced"
-    return {"verdict": verdict, "vs_fair_price_pct": round((price / fair - 1) * 100, 1)}
+    """Where `price` sits among stores. low/high are the 10th/90th percentiles of store prices (the normal
+    range), fair is the median. Below and above the median, log prices are treated as a normal distribution
+    whose spread is set by low and high respectively (store prices are lopsided, so each side has its own)."""
+    from scipy.special import ndtr
+    s_down = max(np.log(fair / low), 1e-9) / 1.2816
+    s_up = max(np.log(high / fair), 1e-9) / 1.2816
+    z = np.log(price / fair)
+    z = z / s_down if z < 0 else z / s_up
+    pct = float(ndtr(z)) * 100
+    verdict = next(name for cut, name in TIERS if round(pct, 1) <= cut)
+    bounds = {p: round(fair * float(np.exp(zz * (s_down if zz < 0 else s_up))), 2) for p, zz in _Z.items()}
+    return {"verdict": verdict, "vs_fair_price_pct": round((price / fair - 1) * 100, 1),
+            "store_percentile": round(pct),
+            "tiers": {"great deal": f"under {bounds[10]:.2f}", "good price": f"{bounds[10]:.2f}-{bounds[25]:.2f}",
+                      "typical": f"{bounds[25]:.2f}-{bounds[75]:.2f}",
+                      "above average": f"{bounds[75]:.2f}-{bounds[90]:.2f}", "overpriced": f"over {bounds[90]:.2f}"}}

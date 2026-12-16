@@ -143,7 +143,14 @@ def test_store_spread_rows():
     assert np.isclose(s.gap.iloc[0], np.log(0.7 / 0.5))
 
 
-def test_rate_price():
-    assert rate_price(0.9, 1, 1.2, 1.4)["verdict"] == "great deal"
-    assert rate_price(1.3, 1, 1.2, 1.4)["verdict"] == "typical"
-    assert rate_price(1.5, 1, 1.2, 1.4)["verdict"] == "overpriced"
+def test_rate_price_tiers():
+    # bananas from the first real run: fair 0.65, normal range 0.55-0.80
+    v = lambda p: rate_price(p, 0.55, 0.65, 0.80)
+    assert v(0.50)["verdict"] == "great deal"
+    assert v(0.58)["verdict"] == "good price"
+    assert v(0.69)["verdict"] == "typical"
+    assert v(0.76)["verdict"] == "above average"
+    assert v(0.82)["verdict"] == "overpriced"
+    assert v(0.65)["store_percentile"] == 50 and v(0.80)["store_percentile"] == 90
+    assert v(0.69)["tiers"]["typical"] == "0.60-0.73"
+    assert v(0.80)["verdict"] == "above average"  # the top of the normal range is still inside it
