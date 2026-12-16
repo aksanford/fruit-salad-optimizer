@@ -79,11 +79,21 @@ CREATE TABLE IF NOT EXISTS prediction (
     UNIQUE (commodity_id, region_code, target_date)
 );
 
-CREATE OR REPLACE VIEW latest_prediction AS
+-- v0.2: store-level normal range, and the date of the BLS price the prediction was anchored on.
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS anchor_date DATE;
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS store_low  NUMERIC(10,4);
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS store_high NUMERIC(10,4);
+
+DROP VIEW IF EXISTS latest_prediction;
+CREATE VIEW latest_prediction AS
 SELECT DISTINCT ON (p.commodity_id, p.region_code)
        c.slug AS commodity, c.name AS commodity_name, c.unit, p.region_code, r.name AS region_name,
-       p.target_date, p.p10, p.p50, p.p90, p.created_at, p.model_run_id
+       p.target_date, p.anchor_date, p.p10, p.p50, p.p90, p.store_low, p.store_high, p.created_at, p.model_run_id
 FROM prediction p
 JOIN commodity c ON c.id = p.commodity_id
 JOIN region r ON r.code = p.region_code
 ORDER BY p.commodity_id, p.region_code, p.target_date DESC;
+
+-- v0.2: older error messages could hold API keys from request URLs; mask them.
+UPDATE ingest_run SET message = regexp_replace(message, '(api_key|registrationkey)=[^&[:space:]'']+', '\1=***', 'gi')
+WHERE message ~* '(api_key|registrationkey)=[^*]';

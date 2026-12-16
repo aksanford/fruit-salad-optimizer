@@ -29,10 +29,24 @@ AMS_REGION_NAMES = {
     "NORTHEAST U.S.": "AMS_NORTHEAST", "NORTHEAST": "AMS_NORTHEAST",
     "SOUTHEAST U.S.": "AMS_SOUTHEAST", "SOUTHEAST": "AMS_SOUTHEAST",
     "MIDWEST U.S.": "AMS_MIDWEST", "MIDWEST": "AMS_MIDWEST",
-    "SOUTH CENTRAL U.S.": "AMS_SOUTH_CENTRAL", "SOUTH CENTRAL": "AMS_SOUTH_CENTRAL",
+    "SOUTH CENTRAL U.S.": "AMS_SOUTH_CENTRAL", "SOUTH CENTRAL": "AMS_SOUTH_CENTRAL", "SOUTHCENTRAL": "AMS_SOUTH_CENTRAL",
+    "SOUTHCENTRAL U.S.": "AMS_SOUTH_CENTRAL",
     "SOUTHWEST U.S.": "AMS_SOUTHWEST", "SOUTHWEST": "AMS_SOUTHWEST",
     "NORTHWEST U.S.": "AMS_NORTHWEST", "NORTHWEST": "AMS_NORTHWEST",
 }
+
+
+@dataclass(frozen=True)
+class AmsMatch:
+    """Which rows of an AMS report describe this commodity.
+
+    `commodity` is compared exactly (upper case) with the report's commodity name. `varieties` lists the
+    accepted variety names (upper case, exact); empty means "the row has no variety" or any variety is fine
+    for that commodity (bananas). Units are not listed here: `fso.ingest.ams.parse_pack` turns any weight-based
+    pack ("per lb", "3 lb bag", "16 oz package") into a price per pound, and keeps "each" as its own pack.
+    """
+    commodity: str
+    varieties: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -43,34 +57,41 @@ class Commodity:
     unit: str
     bls_item: str | None = None           # BLS AP item code, e.g. '711211' (bananas, per lb)
     bls_factor: float = 1.0               # multiply BLS price to get price per `unit`
-    ams_names: tuple[str, ...] = ()       # commodity names as they appear in AMS reports (upper case)
-    ams_units: tuple[str, ...] = ()       # AMS unit strings accepted for this commodity
+    ams: tuple[AmsMatch, ...] = ()        # how to find this commodity in AMS reports
+    unit_lb: float = 1.0                  # pounds in one `unit` (12oz -> 0.75), to convert AMS per-lb prices
     growing_regions: tuple[str, ...] = field(default=())  # keys of WEATHER_LOCATIONS
 
 
+# Variety names below were read off the AMS National Retail Report (FVWRETAIL) of 2026-12-04.
+# BLS discontinued some Average Price series (e.g. Red Delicious apples after 2017, sweet peppers after 2020,
+# most regional strawberry series after 2020). `fso diagnose` lists which series are current; commodities
+# with no current BLS series get no prediction rather than one anchored on a years-old price.
 COMMODITIES = [
-    Commodity("bananas", "Bananas", "fruit", "lb", "711211", ams_names=("BANANAS",),
-              ams_units=("PER POUND", "LB"), growing_regions=("guayaquil_ec", "san_pedro_sula_hn")),
-    Commodity("oranges_navel", "Oranges, navel", "fruit", "lb", "711311", ams_names=("ORANGES",),
-              ams_units=("PER POUND", "LB"), growing_regions=("fresno_ca",)),
+    Commodity("bananas", "Bananas", "fruit", "lb", "711211", ams=(AmsMatch("BANANAS"),),
+              growing_regions=("guayaquil_ec", "san_pedro_sula_hn")),
+    Commodity("oranges_navel", "Oranges, navel", "fruit", "lb", "711311",
+              ams=(AmsMatch("ORANGES", ("NAVEL",)),), growing_regions=("fresno_ca",)),
     Commodity("apples_red_delicious", "Apples, Red Delicious", "fruit", "lb", "711111",
-              ams_names=("APPLES",), ams_units=("PER POUND", "LB"), growing_regions=("wenatchee_wa",)),
-    Commodity("lemons", "Lemons", "fruit", "lb", "711412", ams_names=("LEMONS",),
-              ams_units=("PER POUND", "LB"), growing_regions=("oxnard_ca",)),
+              ams=(AmsMatch("APPLES", ("RED DELICIOUS",)),), growing_regions=("wenatchee_wa",)),
+    Commodity("lemons", "Lemons", "fruit", "lb", "711412", ams=(AmsMatch("LEMONS"),),
+              growing_regions=("oxnard_ca",)),
+    # BLS "Thompson seedless" = green/white seedless table grapes.
     Commodity("grapes_thompson", "Grapes, Thompson seedless", "fruit", "lb", "711417",
-              ams_names=("GRAPES",), ams_units=("PER POUND", "LB"), growing_regions=("fresno_ca",)),
-    Commodity("strawberries", "Strawberries", "fruit", "12oz", "711415", ams_names=("STRAWBERRIES",),
-              ams_units=("12 OZ", "12 OZ CONTAINER"), growing_regions=("salinas_ca", "oxnard_ca", "plant_city_fl")),
-    Commodity("potatoes_white", "Potatoes, white", "vegetable", "lb", "712112", ams_names=("POTATOES",),
-              ams_units=("PER POUND", "LB"), growing_regions=("idaho_falls_id",)),
+              ams=(AmsMatch("GRAPES", ("WHITE SEEDLESS TYPE", "WHITE SEEDLESS", "GREEN SEEDLESS")),),
+              growing_regions=("fresno_ca",)),
+    Commodity("strawberries", "Strawberries", "fruit", "12oz", "711415", ams=(AmsMatch("STRAWBERRIES"),),
+              unit_lb=0.75, growing_regions=("salinas_ca", "oxnard_ca", "plant_city_fl")),
+    # BLS "white potatoes" covers russet and round white; it excludes red, yellow and fingerling.
+    Commodity("potatoes_white", "Potatoes, white", "vegetable", "lb", "712112",
+              ams=(AmsMatch("POTATOES", ("RUSSET", "ROUND WHITE")),), growing_regions=("idaho_falls_id",)),
     Commodity("lettuce_iceberg", "Lettuce, iceberg", "vegetable", "lb", "712211",
-              ams_names=("LETTUCE, ICEBERG", "LETTUCE ICEBERG"), ams_units=("PER POUND", "LB"),
+              ams=(AmsMatch("LETTUCE", ("ICEBERG",)), AmsMatch("LETTUCE, ICEBERG")),
               growing_regions=("salinas_ca", "yuma_az")),
+    # Field-grown slicing tomatoes; AMS calls these "vine ripes" (greenhouse and cluster types excluded).
     Commodity("tomatoes_field", "Tomatoes, field grown", "vegetable", "lb", "712311",
-              ams_names=("TOMATOES",), ams_units=("PER POUND", "LB"),
-              growing_regions=("immokalee_fl", "culiacan_mx")),
+              ams=(AmsMatch("TOMATOES", ("VINE RIPES",)),), growing_regions=("immokalee_fl", "culiacan_mx")),
     Commodity("peppers_sweet", "Peppers, sweet", "vegetable", "lb", "712406",
-              ams_names=("PEPPERS, BELL", "PEPPERS BELL"), ams_units=("PER POUND", "LB"),
+              ams=(AmsMatch("PEPPERS (BELL TYPE)", ("GREEN",)), AmsMatch("PEPPERS, BELL", ("GREEN",))),
               growing_regions=("immokalee_fl", "culiacan_mx")),
 ]
 COMMODITY_BY_SLUG = {c.slug: c for c in COMMODITIES}

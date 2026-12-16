@@ -90,9 +90,12 @@ def seed(years: int = 8, seed: int = 7) -> dict:
         for code, name, level, parent in catalog.REGIONS:
             if level == "ams_region":
                 adv = retail_w * REGION_MULT[parent] * 0.86 * np.exp(rng.normal(0, 0.05, len(weeks)))
+                down, up = rng.uniform(0.05, 0.2, len(weeks)), rng.uniform(0.05, 0.25, len(weeks))
                 price_rows += [dict(source="demo", price_type="retail_advertised", commodity_id=ids[c.slug], region_code=code,
-                                    obs_date=d.date(), variant="conventional", price=round(float(v), 4), sample_n=int(rng.integers(500, 5000)))
-                               for d, v in adv.items()]
+                                    obs_date=d.date(), variant="conventional||lb", price=round(float(v), 4),
+                                    price_low=round(float(v * np.exp(-a)), 4), price_high=round(float(v * np.exp(b)), 4),
+                                    sample_n=int(rng.integers(500, 5000)))
+                               for (d, v), a, b in zip(adv.items(), down, up)]
     with tx() as conn:
         p = upsert_prices(conn, price_rows)
         cv = upsert_covariates(conn, cov_rows)

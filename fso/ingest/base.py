@@ -1,4 +1,5 @@
 import logging
+import re
 import traceback
 from collections.abc import Callable
 from datetime import date
@@ -19,6 +20,11 @@ def last_obs_date(table: str, source: str) -> date | None:
         return conn.execute(text(f"SELECT max(obs_date) FROM {table} WHERE source = :s"), {"s": source}).scalar()
 
 
+def _redact(msg: str) -> str:
+    """Error messages can contain request URLs with API keys in them (EIA puts the key in the query string)."""
+    return re.sub(r"(api_key|registrationkey|key)=[^&\s'\"]+", r"\1=***", msg, flags=re.I)
+
+
 def run_source(source: str, fn: Callable[[], tuple[int, int]]) -> int:
     """Run one ingester, recording the attempt in ingest_run. Returns rows changed (0 on failure)."""
     with tx() as conn:
@@ -30,8 +36,8 @@ def run_source(source: str, fn: Callable[[], tuple[int, int]]) -> int:
         status, msg = "skipped", str(e)
         log.warning("%s skipped: %s", source, e)
     except Exception:  # one bad source must not stop the others
-        status, msg = "failed", traceback.format_exc(limit=5)
-        log.exception("%s failed", source)
+        status, msg = "failed", _redact(traceback.format_exc(limit=5))
+        log.error("%s failed: %s", source, msg)
     with tx() as conn:
         conn.execute(text("""UPDATE ingest_run SET finished_at = now(), status = :st, rows_upserted = :u,
                              rows_changed = :c, message = :m WHERE id = :id"""),

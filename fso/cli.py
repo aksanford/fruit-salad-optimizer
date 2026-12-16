@@ -97,8 +97,57 @@ def show(region: str = "US"):
     """Print today's fair-price table."""
     from fso.api import prices
     for r in prices(region):
+        lo = r["store_low"] if r["store_low"] is not None else r["p10"]
+        hi = r["store_high"] if r["store_high"] is not None else r["p90"]
         typer.echo(f"{r['commodity_name']:<28} ${float(r['p50']):>6.2f}/{r['unit']:<5} "
-                   f"normal ${float(r['p10']):.2f}-${float(r['p90']):.2f}  ({r['target_date']})")
+                   f"normal ${float(lo):.2f}-${float(hi):.2f}  ({r['target_date']}, BLS month {r['anchor_date']})")
+
+
+@app.command()
+def diagnose():
+    """Report which sources and series have data, which are stale or empty, and the latest model metrics."""
+    from fso.diagnostics import report
+    typer.echo(report())
+
+
+@app.command("ams-audit")
+def ams_audit(slug: str = "3324", days: int = 21):
+    """Fetch recent AMS rows and show the field names, and why rows were kept or dropped by the parser."""
+    from datetime import timedelta
+    from fso.ingest.ams import fetch_report, parse_rows
+    rows = fetch_report(slug, date.today() - timedelta(days=days), date.today())
+    from fso.ingest import ams as A
+    typer.echo(f"{len(rows)} raw rows.")
+    for section in sorted({str(r.get("_section")) for r in rows}):
+        sec = [r for r in rows if str(r.get("_section")) == section]
+        first = {k: v for k, v in sec[0].items() if k != "report_narrative"}
+        typer.echo(f"\n== Section '{section}': {len(sec)} rows. First row:")
+        typer.echo(json.dumps(first, indent=2, default=str))
+        if section.upper() != "REPORT HEADER":
+            used = {kind: A.resolve_field(sec[0], names) for kind, names in [
+                ("date", A.DATE_FIELDS), ("region", A.REGION_FIELDS), ("commodity", A.COMMODITY_FIELDS),
+                ("variety", A.VARIETY_FIELDS), ("unit", A.UNIT_FIELDS), ("avg", A.AVG_FIELDS), ("low", A.LOW_FIELDS),
+                ("high", A.HIGH_FIELDS), ("range", A.RANGE_FIELDS), ("count", A.COUNT_FIELDS),
+                ("organic", A.ORGANIC_FIELDS)]}
+            typer.echo("Fields the parser will use: " + json.dumps(used))
+    reasons: dict = {}
+    parse_rows(rows, "retail_advertised", slug, reasons)
+    for why, keys in sorted(reasons.items()):
+        typer.echo(f"\n== {why}: {sum(keys.values())} rows")
+        for k, n in sorted(keys.items(), key=lambda kv: -kv[1])[:40]:
+            if why == "commodity_not_in_catalog" and not any(
+                    w in str(k) for w in ("BANANA", "ORANGE", "APPLE", "LEMON", "GRAPE", "STRAWBERR", "POTATO",
+                                          "LETTUCE", "TOMATO", "PEPPER")):
+                continue  # only show near-misses for our commodities
+            typer.echo(f"  {n:>6}  {k}")
+
+
+@app.command("export-data")
+def export_data(out: Path = Path("exports")):
+    """Write prices, covariates, models and predictions to CSV (gzip) for offline analysis."""
+    from fso.diagnostics import export
+    for path in export(out):
+        typer.echo(f"wrote {path}")
 
 
 if __name__ == "__main__":
