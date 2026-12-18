@@ -57,6 +57,7 @@ figure is for November, and it is the November *average*. Prices may have moved 
 | Rain, heat and frost at the main growing areas | Weather shocks cut supply weeks later | Open-Meteo |
 | Wholesale prices now vs. the last BLS month | Stores reprice after their own costs move, so a wholesale move shows up on the shelf a few weeks later | USDA AMS terminal markets |
 | Trend in wholesale prices over the last 4 weeks | Which way costs are heading | same |
+| Shipping-point prices now vs. the last BLS month, and their 4-week trend | What packers and importers charge, one step before wholesale | USDA AMS shipping-point reports |
 
 One model is shared by all items and regions (a gradient-boosted tree model, LightGBM), so items with less
 history learn from items with more.
@@ -107,10 +108,61 @@ retail price has already caught up with it. The wholesale reports are daily, so 
 retail data has not reached yet. The PPI is still downloaded (`fso ingest --source bls_ppi`), and `fso backtest`
 re-tests it at any time, but the model does not use it.
 
-**Not tried yet: shipment volumes.** USDA's daily movement reports give how much of each item was shipped. They
-are spread over 15 shipping-point and import offices, and adding them up without counting the same load twice
-needs more care than one night allowed. Wholesale prices already reflect supply and demand meeting, so volumes
-are likely to add less than they did before wholesale prices were in.
+**Shipping-point prices (added December 2026).** USDA field offices also report what packing sheds and importers
+charge buyers at the point of shipment (F.O.B.): Fresno (California citrus, strawberries, lettuce), Phoenix
+(Arizona and Imperial Valley lettuce, Mexican lemons and tomatoes crossing at Nogales and Texas), Orlando (Florida
+citrus, strawberries, tomatoes), Miami (imports through Florida ports), Idaho Falls and Benton Harbor (potatoes).
+They are turned into a chained national index per item exactly like wholesale prices, and give the model the same
+two inputs. There are no usable banana quotes before September 2026, so bananas rely on wholesale prices alone.
+
+**Tested in December 2026: every other free supply signal.** Each was fetched for ten years, added to the current
+model one at a time, and scored with `fso backtest` over five test years (November 2021 to November 2026), each
+model fitted five times with different seeds:
+
+| Input added to the current model | Typical error | Better in | Kept? |
+|---|---|---|---|
+| (current model: retail, ads, wholesale, weather, CPI, diesel) | 3.93% | | |
+| **Shipping-point prices** (USDA field offices) | **3.85%** | 3 of 5 years (1 tie) | **yes** |
+| Grower prices (BLS Producer Price Index) | 3.93% | 2 of 5 | no |
+| Shipment volumes (USDA movement reports, vs. a year earlier and vs. 4 weeks earlier) | 3.93% | 2 of 5 (1 tie) | no |
+| Import volumes and import share (USDA movement reports) | 3.97% | 0 of 5 (1 tie) | no |
+| Truck rates from growing districts (USDA truck rate report; only from April 2021) | 3.97% | 0 of 5 (1 tie) | no |
+| Mexican peso per dollar (Federal Reserve, via FRED) | 3.95% | 2 of 5 (1 tie) | no |
+| Drought in the growing states (U.S. Drought Monitor severity index) | 3.96% | 1 of 5 (1 tie) | no |
+| Shipping-point prices and shipment volumes together | 3.85% | 3 of 5 | no (volumes add nothing) |
+| All seven together | 3.92% | 2 of 5 | no |
+
+*Typical error as above, averaged over the five test years. "Better in": test years with a lower error than the current model (a tie is within 0.01 points).*
+
+The pattern is the one the PPI showed. Anything that moves prices (a freeze, a drought, a weak peso, fewer trucks)
+shows up in grower and wholesale prices first, and those prices are already inputs. Volumes, freight, currency and
+drought only tell the model *why* those prices moved. Shipping-point prices help because they are one step earlier
+than wholesale, and the gain is small: about 2% of the error, mostly in years with big swings (2021, 2024, 2025).
+
+The fetchers stay in the code (`fso ingest --source ams_movement`, `ams_truck`, `drought_monitor`, `fred`) and
+`fso backtest` re-tests them once fetched, but the daily run skips them: each extra source is one more way for
+the daily job to fail. USDA NASS crop progress was not tried: its weekly reports cover field crops rather than these
+items, and its API needs another key.
+
+**Can shipping-point prices warn of a retail price jump?** Yes, about two to four weeks ahead, and not further.
+Over 2016-2026 (8 items, bananas excluded), a national BLS price rose 10% or more from one month to the next 45
+times out of 853 (5%), mostly lettuce, strawberries and tomatoes. We compared each month's change with how much the
+shipping-point index had moved over four weeks, ending some number of weeks before the middle of that month:
+
+| Shipping-point move ending this many weeks before mid-month | 0 | 2 | 4 | 6 | 8 |
+|---|---|---|---|---|---|
+| Correlation with the month's retail change | 0.50 | 0.54 | 0.30 | 0.06 | -0.07 |
+| How well it ranks jump months above the rest (AUC, 0.5 = no better than chance) | 0.85 | 0.88 | 0.66 | 0.52 | 0.43 |
+
+Two weeks before mid-month (about the 1st of the month) is the sweet spot, and slightly better than wholesale
+prices at the same point (AUC 0.81). By six weeks ahead there is no signal left. As an alert, "shipping-point
+prices rose 20% or more in four weeks" fired 122 times; the next month's retail price then rose 10% or more 26% of
+the time (against 6% for any month), rose 5% or more half the time, and the alert caught 32 of the 42 jumps it
+could be scored on. So it is a good "prices are likely to go up soon" warning for lettuce, strawberries and
+tomatoes, not a promise. The web page shows it as "Price may increase soon" (`fso/rise_watch.py`, the `price_rise`
+field of `/items`) when an item's shipping-point index rose 20 log points (22%) or more over the 4 weeks to its
+newest week, and that week ended within the last 3 weeks. The analysis used the national index and BLS national prices; advertised (sale) prices
+react much less (correlation 0.16 at a one- to two-week lead).
 
 **Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
 don't predict it. BLS has stopped publishing some series, for example most regional strawberry series in

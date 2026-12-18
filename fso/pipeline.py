@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from fso import model
 from fso.db import tx
-from fso.ingest import ams, bls, eia, kroger, terminal, weather
+from fso.ingest import ams, bls, eia, kroger, macro, supply, terminal, weather
 from fso.ingest.base import run_source
 
 log = logging.getLogger("fso.pipeline")
@@ -21,13 +21,28 @@ SOURCES = {
     "open_meteo": weather.ingest,
     "eia": eia.ingest,
     "kroger": kroger.ingest,
+    "ams_shipping_point": supply.ingest_shipping_point,
+}
+# Tested and not used by the model (docs/methodology.md, section 2), so the daily run skips them: every extra
+# source is one more way for `fso daily --strict` to fail. `fso ingest --source <name>` still fetches them, and
+# `fso backtest` re-tests them once they are in the database.
+EXTRA_SOURCES = {
+    "ams_movement": supply.ingest_movement,
+    "ams_truck": supply.ingest_truck,
+    "drought_monitor": macro.ingest_drought,
+    "fred": macro.ingest_fx,
 }
 
 
 def ingest_all(only: list[str] | None = None, full_ams: bool = False, ams_since: date | None = None) -> int:
-    fns = {**SOURCES, "ams": partial(ams.ingest, full=full_ams, since=ams_since),
-           "ams_terminal": partial(terminal.ingest, full=full_ams, since=ams_since)}
-    return sum(run_source(name, fn) for name, fn in fns.items() if not only or name in only)
+    """Run the daily sources (or the named ones, which may include EXTRA_SOURCES). --full and --since apply to
+    the USDA AMS reports, which can't tell by themselves that history is missing."""
+    fns = {**SOURCES, **EXTRA_SOURCES}
+    for name in ("ams", "ams_terminal", "ams_shipping_point", "ams_movement", "ams_truck"):
+        if name in fns:
+            fns[name] = partial(fns[name], full=full_ams, since=ams_since)
+    names = only or list(SOURCES)
+    return sum(run_source(name, fn) for name, fn in fns.items() if name in names)
 
 
 def _has_prediction_for(day: date) -> bool:

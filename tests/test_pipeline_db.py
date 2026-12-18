@@ -44,7 +44,20 @@ def test_web_page_and_store_endpoints():
     if not client.get("/prices").json():
         pytest.skip("no predictions (run test_end_to_end first)")
     items = client.get("/items", params={"region": "MW"}).json()
-    assert {"fair_price", "normal_range", "category"} <= set(items[0])
+    assert {"fair_price", "normal_range", "category", "price_rise"} <= set(items[0])
+
+    # shipping-point prices of bananas up 25% over the last 4 weeks -> "price may increase soon"
+    from fso.db import upsert_covariates
+    last_sunday = date.today() - timedelta(days=date.today().weekday() + 1)
+    with tx() as conn:
+        conn.execute(text("DELETE FROM covariate_observation WHERE series_code LIKE 'SP:bananas:TEST%'"))
+        upsert_covariates(conn, [dict(series_code="SP:bananas:TEST", region_code="US", source="test",
+                                      obs_date=last_sunday - timedelta(weeks=w), value=12.5 if w < 3 else 10.0)
+                                 for w in range(8)])
+    rise = {i["commodity"]: i["price_rise"] for i in client.get("/items", params={"region": "MW"}).json()}
+    assert rise["bananas"]["warning"] and rise["bananas"]["shipping_point_change_pct"] == 25.0
+    with tx() as conn:
+        conn.execute(text("DELETE FROM covariate_observation WHERE series_code LIKE 'SP:bananas:TEST%'"))
 
     with tx() as conn:
         ids = commodity_ids(conn)

@@ -212,3 +212,52 @@ KROGER_MATCH = {
     "tomatoes_field": KrogerMatch("tomatoes", r"\bred tomato|vine ripe tomato|beefsteak",
                                   _NOT_FRESH + r"|on the vine|campari|cherry|grape|roma"),
 }
+
+# ---- Supply-side sources (fso.ingest.supply, fso.ingest.macro) -----------------------------------------------
+# USDA field-office shipping-point price reports (what packers and importers charge, F.O.B.) that quote at least
+# one of our items: office -> report slugs (fruit; vegetables; onions and potatoes; imports). Found with
+# `fso ams-reports --search "shipping point"`. Raleigh, Thomasville, Columbia and Onley were tried and returned no
+# rows for our items over ten years, so they are left out.
+SHIPPING_POINT_REPORTS = {
+    "fresno": ("2390", "2391"),            # California citrus, strawberries, Salinas/San Joaquin lettuce
+    "phoenix": ("2402", "2403"),           # Arizona/Imperial lettuce, Mexican crossings (lemons, tomatoes)
+    "orlando": ("2399", "2400", "2401"),   # Florida citrus, strawberries, tomatoes; Florida fruit imports
+    "miami": ("2395", "2396"),             # imports through Florida ports (bananas, citrus)
+    "idaho_falls": ("2393",),              # Idaho / Washington potatoes
+    "benton_harbor": ("2388",),            # Midwest potatoes
+}
+# Daily shipment volumes. Imports come from the national report (WA_FV170, every port of entry); domestic
+# shipments from each field office's report, which covers its own growing districts. Taking imports from one and
+# domestic rows from the others means no load is counted twice.
+MOVEMENT_IMPORT_REPORT = "3283"
+MOVEMENT_DOMESTIC_REPORTS = ("2899", "3127", "3119", "3105", "2925", "3123", "3031", "2768", "3165", "2793",
+                             "2717", "2762", "3332", "3170", "3125")
+TRUCK_RATE_REPORT = "2375"     # FVWTRK: national weekly truck rates by district and destination city
+
+# Which rows of the supply reports describe each item. Broader than the terminal matchers: shipping-point and
+# movement reports often give no variety, or name field tomatoes by shape ("ROUND TYPE").
+SUPPLY_MATCH = {
+    "bananas": (AmsMatch("BANANAS", ("",)),),          # plain bananas; not manzano, burro, red, baby
+    "oranges_navel": (AmsMatch("ORANGES", ("NAVEL", "")),),
+    "lemons": (AmsMatch("LEMONS"),),
+    "grapefruit": (AmsMatch("GRAPEFRUIT"),),
+    "strawberries": (AmsMatch("STRAWBERRIES"),),
+    "potatoes_white": (AmsMatch("POTATOES", ("RUSSET", "ROUND WHITE", "")),),
+    "lettuce_iceberg": (AmsMatch("LETTUCE, ICEBERG"),),
+    "lettuce_romaine": (AmsMatch("LETTUCE, ROMAINE", ("",)),),   # whole heads (hearts are a variety)
+    "tomatoes_field": (AmsMatch("TOMATOES", ("VINE RIPES", "MATURE GREENS", "ROUND TYPE", "ROUND", "")),),
+}
+
+# U.S. Drought Monitor: the main growing states of each item (bananas are imported). State FIPS codes are what
+# the Drought Monitor API takes.
+DROUGHT_STATES = {
+    "oranges_navel": ("CA",),
+    "lemons": ("CA", "AZ"),
+    "grapefruit": ("FL", "TX", "CA"),
+    "strawberries": ("CA", "FL"),
+    "potatoes_white": ("ID", "WA"),
+    "lettuce_iceberg": ("CA", "AZ"),
+    "lettuce_romaine": ("CA", "AZ"),
+    "tomatoes_field": ("FL", "CA"),
+}
+STATE_FIPS = {"AZ": "04", "CA": "06", "FL": "12", "ID": "16", "TX": "48", "WA": "53"}
