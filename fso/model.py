@@ -10,9 +10,11 @@ from sqlalchemy import text
 
 from fso import catalog
 from fso import features as F
+from fso import region_scale as RS
 from fso import seasonal as SE
 from fso import store_range as SR
 from fso.db import tx
+from fso.reports import SOURCE as REPORT_SOURCE
 
 log = logging.getLogger("fso.model")
 QUANTILES = (0.1, 0.5, 0.9)
@@ -29,6 +31,7 @@ class Bundle:
     store: SR.StoreSpread = field(default_factory=SR.StoreSpread)  # how far one store sits from the average
     seasonal: SE.Seasonal = field(default_factory=SE.Seasonal)     # how "usual" for the time of year is measured
     features: list = field(default_factory=lambda: list(F.FEATURES))  # the inputs this model was trained on
+    region_scale: RS.RegionScale = field(default_factory=RS.RegionScale)  # national -> region with USDA ads
 
     def predict_log_ratio(self, X: pd.DataFrame) -> np.ndarray:
         if self.kind == "naive":
@@ -153,6 +156,8 @@ def train() -> int:
     bundle.store.chain_check = SR.chain_check(shelf[is_chain], bundle.store, slug_of)
     bundle.seasonal = SE.choose_window(_real_prices(frames))
     metrics["vs_usual"] = bundle.seasonal.report
+    bundle.region_scale = RS.fit(frames["prices"])
+    metrics["region_scaling"] = bundle.region_scale.report
     metrics["store_spread"] = {"window_years": years or "all", "pooled_down": round(bundle.store.pooled[0], 4),
                                "pooled_up": round(bundle.store.pooled[1], 4),
                                "by_commodity": {slug_of.get(c, c): {"down": round(d, 4), "up": round(u, 4),
@@ -174,9 +179,10 @@ def _real_prices(frames: dict) -> pd.DataFrame:
 
 def _shelf_with_predictions(frames: dict, bundle: Bundle) -> pd.DataFrame:
     """Shelf prices you recorded, each paired with what the model would have said that day (only data
-    from before that day is used as the anchor)."""
+    from before that day is used as the anchor). Prices shoppers report on the web page are unconfirmed, so they
+    never calibrate the model."""
     p = frames["prices"]
-    shelf = p[p.price_type == "store_shelf"][["source", "commodity_id", "region_code", "obs_date", "variant", "price"]]
+    shelf = p[(p.price_type == "store_shelf") & (p.source != REPORT_SOURCE)][["source", "commodity_id", "region_code", "obs_date", "variant", "price"]]
     parts = []
     for day, g in shelf.groupby("obs_date"):
         rows = F.prediction_rows(frames, pd.Timestamp(day))
@@ -210,24 +216,40 @@ def predict(target: date | None = None) -> int:
     store = getattr(bundle, "store", SR.StoreSpread())
     usual = SE.usual_levels(_real_prices(frames), df[["commodity_id", "region_code", "target_date"]],
                             getattr(bundle, "seasonal", SE.Seasonal()))
-    opt = lambda v, nd=4: None if pd.isna(v) else round(float(v), nd)
+    rows = []
+    for (_, r), (p10, p50, p90), u in zip(df.iterrows(), band, usual.itertuples()):
+        lo, hi = SR.band(p10, p50, p90, *store.get(r.commodity_id))
+        rows.append(dict(commodity_id=int(r.commodity_id), region_code=r.region_code, target_date=target_ts,
+                         anchor_date=r.anchor_date, p10=p10, p50=p50, p90=p90, store_low=lo, store_high=hi,
+                         usual=u.usual, usual_sigma=u.usual_sigma, usual_years=u.usual_years))
+    out = pd.DataFrame(rows)
+    # Regions whose own BLS series has ended: the national price scaled by USDA's regional ads
+    rs = getattr(bundle, "region_scale", RS.RegionScale())
+    have = set(zip(out.commodity_id, out.region_code))
+    scaled = RS.scale_rows(out[out.region_code == "US"], have, frames["prices"], rs)
+    if not scaled.empty:
+        out = pd.concat([out, scaled.assign(scaled_from="US")], ignore_index=True)
+    opt = lambda v, nd=4: None if v is None or pd.isna(v) else round(float(v), nd)
     with tx() as conn:
-        for (_, r), (p10, p50, p90), u in zip(df.iterrows(), band, usual.itertuples()):
-            lo, hi = SR.band(p10, p50, p90, *store.get(r.commodity_id))
+        for r in out.itertuples():
             conn.execute(text("""
                 INSERT INTO prediction (model_run_id, commodity_id, region_code, target_date, anchor_date,
-                                        p10, p50, p90, store_low, store_high, usual, usual_sigma, usual_years)
-                VALUES (:m, :c, :r, :d, :a, :p10, :p50, :p90, :lo, :hi, :u, :us, :uy)
+                                        p10, p50, p90, store_low, store_high, usual, usual_sigma, usual_years,
+                                        scaled_from, region_factor)
+                VALUES (:m, :c, :r, :d, :a, :p10, :p50, :p90, :lo, :hi, :u, :us, :uy, :sf, :rf)
                 ON CONFLICT (commodity_id, region_code, target_date) DO UPDATE
                 SET model_run_id = EXCLUDED.model_run_id, anchor_date = EXCLUDED.anchor_date, p10 = EXCLUDED.p10,
                     p50 = EXCLUDED.p50, p90 = EXCLUDED.p90, store_low = EXCLUDED.store_low,
                     store_high = EXCLUDED.store_high, usual = EXCLUDED.usual, usual_sigma = EXCLUDED.usual_sigma,
-                    usual_years = EXCLUDED.usual_years, created_at = now()"""),
-                dict(m=run_id, c=int(r.commodity_id), r=r.region_code, d=target_ts.date(), a=r.anchor_date.date(),
-                     p10=round(float(p10), 4), p50=round(float(p50), 4), p90=round(float(p90), 4),
-                     lo=round(float(lo), 4), hi=round(float(hi), 4), u=opt(u.usual), us=opt(u.usual_sigma),
-                     uy=int(u.usual_years)))
-    return len(df)
+                    usual_years = EXCLUDED.usual_years, scaled_from = EXCLUDED.scaled_from,
+                    region_factor = EXCLUDED.region_factor, created_at = now()"""),
+                dict(m=run_id, c=int(r.commodity_id), r=r.region_code, d=target_ts.date(),
+                     a=pd.Timestamp(r.anchor_date).date(),
+                     p10=opt(r.p10), p50=opt(r.p50), p90=opt(r.p90), lo=opt(r.store_low), hi=opt(r.store_high),
+                     u=opt(r.usual), us=opt(r.usual_sigma), uy=int(r.usual_years),
+                     sf=getattr(r, "scaled_from", None) if isinstance(getattr(r, "scaled_from", None), str) else None,
+                     rf=opt(getattr(r, "region_factor", None))))
+    return len(out)
 
 
 # Verdict tiers, as percentiles of what stores in the region charge. 10 and 90 are the edges of the normal

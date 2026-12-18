@@ -106,3 +106,63 @@ def test_live_store_prices_are_fetched_once_a_day_and_saved(monkeypatch):
     finally:
         with tx() as conn:
             conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'LIVE1|%'"))
+
+
+def test_regions_without_their_own_bls_series_are_scaled_from_national_with_ads():
+    """Drop recent regional BLS prices for strawberries (as BLS did in 2020): the regions get the national
+    price scaled by their USDA ad gap, not the national price as is."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso import demo, model
+    from fso.api import app
+    from fso.db import init_db, tx
+
+    init_db()
+    demo.clear()
+    demo.seed(years=4)
+    with tx() as conn:
+        conn.execute(text("""DELETE FROM price_observation po USING commodity c
+                             WHERE c.id = po.commodity_id AND c.slug = 'strawberries' AND po.source = 'demo'
+                               AND po.price_type = 'retail_avg' AND po.region_code IN ('NE', 'W')
+                               AND po.obs_date > current_date - 400"""))
+    model.train()
+    rs = model.latest_model()[1].region_scale
+    assert rs.enabled and rs.error < rs.baseline_error
+    assert model.predict() == 45                       # 43 measured + 2 scaled
+    client = TestClient(app)
+    nat = {i["commodity"]: i for i in client.get("/items", params={"region": "US"}).json()}
+    ne = {i["commodity"]: i for i in client.get("/items", params={"region": "NE"}).json()}
+    s = ne["strawberries"]
+    assert s["scaled_from"] == "US" and s["region"] == "NE"
+    # demo Northeast prices run 10% above national; the scaled price should land near that, not at national
+    assert 1.04 < s["fair_price"] / nat["strawberries"]["fair_price"] < 1.16
+    assert "scaled_from" not in ne["bananas"]
+
+
+def test_user_reported_prices_are_saved_shown_and_kept_out_of_stores():
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso.api import app
+    from fso.db import init_db, tx
+
+    init_db()
+    client = TestClient(app)
+    if not client.get("/items", params={"region": "MW"}).json():
+        pytest.skip("no predictions (run test_end_to_end first)")
+    with tx() as conn:
+        conn.execute(text("DELETE FROM price_observation WHERE source = 'user'"))
+    try:
+        fair = {i["commodity"]: i["fair_price"] for i in client.get("/items", params={"region": "MW"}).json()}
+        r = client.post("/reports", json={"store": "  Aldi   Main St ", "region": "MW",
+                                          "prices": {"bananas": fair["bananas"], "lemons": fair["lemons"] * 20}}).json()
+        assert r["saved"] == 1 and "lemons" in r["refused"]             # 20x the fair price: a typo
+        assert client.post("/reports", json={"store": "Aldi", "region": "US", "prices": {"bananas": 0.5}}).status_code == 422
+        got = client.get("/reports", params={"region": "MW"}).json()
+        assert got["bananas"][0]["store"] == "Aldi Main St"
+        assert client.get("/reports", params={"region": "W"}).json() == {}
+        assert all(not s["id"].startswith("user:") for s in client.get("/stores").json())
+    finally:
+        with tx() as conn:
+            conn.execute(text("DELETE FROM price_observation WHERE source = 'user'"))

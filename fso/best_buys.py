@@ -71,11 +71,16 @@ def latest_rows(region: str) -> dict[str, dict]:
     by = {}
     for r in rows:
         by.setdefault(r["commodity"], {})[r["region_code"]] = {k: (float(v) if k in (
-            "p10", "p50", "p90", "store_low", "store_high", "usual", "usual_sigma") and v is not None else v)
+            "p10", "p50", "p90", "store_low", "store_high", "usual", "usual_sigma", "region_factor") and v is not None
+            else v)
             for k, v in r.items()}
     out = {}
     for slug, regs in by.items():
+        if region not in regs and "US" not in regs:
+            continue
         row = dict(regs.get(region) or regs["US"])
+        if region != "US" and region not in regs:
+            row["region_from"] = "US"            # no regional price, not even a scaled one: national as is
         nat = regs.get("US")
         if row.get("usual") is None and nat and nat.get("usual") is not None:
             row["usual"] = row["p50"] * nat["usual"] / nat["p50"]
@@ -92,6 +97,11 @@ def assess(row: dict, price: float | None) -> dict:
     high = row["store_high"] if row.get("store_high") is not None else p90
     out = {"commodity": row["commodity"], "name": row["commodity_name"], "category": row["category"],
            "unit": row["unit"], "region": row["region_code"], "fair_price": round(p50, 2)}
+    if row.get("scaled_from"):
+        out["scaled_from"] = row["scaled_from"]
+        out["region_factor"] = round(row["region_factor"], 3)
+    elif row.get("region_from"):
+        out["region_from"] = row["region_from"]
     usual = row.get("usual")
     if usual is not None:
         out.update(rate_vs_usual(p50, usual, row["usual_sigma"]))

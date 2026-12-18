@@ -143,6 +143,9 @@ daily job doesn't sample is priced on the spot through Kroger's API (about 7 cal
 prices are saved and feed the shelf-price check too). This needs your Kroger keys in `.env`, which the api
 container already reads. The page remembers your choice and does it again on your next visit.
 
+**Prices other shoppers saw.** After typing prices you can save them with the store's name. Others in your
+region see them next to each item for two weeks, marked *user-reported · unconfirmed*; they never feed the model.
+
 *Use my location* only works on an HTTPS page or on the computer itself (http://localhost:8000): browsers
 don't share location with a plain `http://192.168...` address, so on the phone over Wi-Fi the button is greyed
 out and the ZIP code does the same job. Once the API is hosted with HTTPS, the button works on the phone too.
@@ -180,8 +183,10 @@ fso/seasonal.py      usual price for the time of year, and how far a normal year
 fso/best_buys.py     combine store and vs-usual percentiles, rank, advise
 fso/pipeline.py      ingest all -> re-predict if changed
 fso/scheduler.py     APScheduler jobs
-fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /nearby, /commodities, /regions, /health
+fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /nearby, /reports, /commodities, /regions, /health
 fso/nearby.py        region and nearest Kroger-family stores from a ZIP code or location; live store prices
+fso/region_scale.py  regional fair price from the national one with USDA regional ads, where BLS has no regional price
+fso/reports.py       prices shoppers report on the web page (unconfirmed)
 fso/stores.py        stores with recent shelf prices (Kroger, CSV imports), for the web page's store picker
 fso/web/             the web page (index.html, one file, no build step) and its home-screen manifest and icon
 fso/demo.py          synthetic data generator

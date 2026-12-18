@@ -149,3 +149,31 @@ def store_prices(store_id: str, live: bool = True):
     if not got:
         raise HTTPException(404, f"no recent shelf prices for store {store_id}")
     return got
+
+
+class Report(BaseModel):
+    store: str = Field(min_length=2, max_length=80, description="the store's name as the shopper typed it")
+    region: str = Field(description="census region: NE, MW, S or W")
+    zip: str | None = Field(None, pattern=r"^\d{5}$")
+    prices: dict[str, float] = Field(description="commodity slug -> shelf price in its unit")
+
+
+@app.post("/reports")
+def report_prices(body: Report):
+    """Save shelf prices a shopper saw at a store. They are shown as user-reported and unconfirmed, and never
+    feed the model."""
+    from fso import reports as RP
+    if body.region not in ("NE", "MW", "S", "W"):
+        raise HTTPException(422, "pick your region (Northeast, Midwest, South or West) first")
+    if not body.prices or any(p <= 0 for p in body.prices.values()):
+        raise HTTPException(422, "prices must be positive")
+    fair = {slug: row["p50"] for slug, row in BB.latest_rows(body.region).items()}
+    return RP.save(body.store, body.region, body.prices, fair, body.zip)
+
+
+@app.get("/reports")
+def reported_prices(region: str = "US"):
+    """Shelf prices shoppers reported in the last two weeks, newest first, up to 3 stores per item.
+    User-reported and unconfirmed."""
+    from fso import reports as RP
+    return RP.recent(region)

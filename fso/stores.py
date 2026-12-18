@@ -5,6 +5,9 @@ Shelf prices come from two places, both stored as price_type 'store_shelf':
 - Kroger's API (source 'kroger', variant '<location id>|<pack>'), with the city and state in `raw`.
 - `fso import-csv` (source 'store_csv', variant = the free-text store name from the CSV).
 
+Prices shoppers type into the web page (source 'user') are unconfirmed and are kept out of this list; see
+fso/reports.py.
+
 A store's id is '<source>:<key>', e.g. 'kroger:01400376' or 'store_csv:Safeway Main St'. Only prices from the
 last MAX_AGE_DAYS count: an older shelf price says little about today's shelf.
 """
@@ -20,7 +23,7 @@ SELECT DISTINCT ON (o.source, store_key, c.slug)
        o.source, store_key, o.region_code, c.slug AS commodity, o.price, o.obs_date, o.raw
 FROM (SELECT *, CASE WHEN source = 'kroger' THEN split_part(variant, '|', 1) ELSE variant END AS store_key
       FROM price_observation
-      WHERE price_type = 'store_shelf' AND obs_date >= current_date - :days) o
+      WHERE price_type = 'store_shelf' AND source <> 'user' AND obs_date >= current_date - :days) o
 JOIN commodity c ON c.id = o.commodity_id AND c.active
 WHERE store_key <> '' {where}
 ORDER BY o.source, store_key, c.slug, o.obs_date DESC

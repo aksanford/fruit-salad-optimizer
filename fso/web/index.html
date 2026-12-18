@@ -66,6 +66,9 @@
   #locNote { margin: 0 0 12px; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
+  .reports { margin-top: 6px; font-size: 13px; }
+  .reports .unconf { font-size: 11px; font-weight: 500; border-style: dashed; margin-bottom: 2px; }
+  .reports .when { color: var(--muted); font-size: 12px; }
   .reflabel { display: none; color: var(--muted); font-size: 13px; }
   .sale { color: var(--great); font-size: 12px; font-weight: 600; }
   table.noref .ref { display: none; }
@@ -84,6 +87,8 @@
     .locate { display: grid; grid-template-columns: 1fr 1fr; }
     .locate input { width: 100%; font-size: 16px; padding: 10px; }
     .locate #geo { grid-column: 1 / -1; }
+    #share .locate input { width: 100% !important; grid-column: 1 / -1; }
+    #share .locate button { grid-column: 1 / -1; }
     .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .controls label.field { grid-column: 1 / -1; }
     select { width: 100%; min-width: 0; font-size: 16px; padding: 10px; }
@@ -186,6 +191,18 @@
     <p class="note" id="asOf"></p>
   </section>
 
+  <section class="card" id="share" hidden>
+    <h2>Share the prices you typed</h2>
+    <p class="note" style="margin-top:0">Other shoppers in your region will see them next to each item for two weeks,
+      marked <b>user-reported · unconfirmed</b>. They are not checked and don't change the fair prices.</p>
+    <div class="locate">
+      <input id="shareStore" type="text" maxlength="80" autocomplete="organization" placeholder="Store name, e.g. Aldi on Main St"
+             aria-label="Store name" style="width: 260px">
+      <button id="shareGo" type="button" class="primary">Save my prices</button>
+    </div>
+    <p class="note" id="shareNote"></p>
+  </section>
+
   <section class="card">
     <details>
       <summary>How to read this</summary>
@@ -210,7 +227,7 @@ const TIER = {  // verdict -> colour class, cheapest first
 };
 const UNIT = { lb: "lb", "12oz": "12 oz", each: "each", pint: "pint" };
 const $ = id => document.getElementById(id);
-const state = { items: [], prices: {}, ranked: null, ref: null, refAssess: {}, tableDirty: true, nearby: [] };
+const state = { items: [], prices: {}, ranked: null, ref: null, refAssess: {}, tableDirty: true, nearby: [], reports: {} };
 
 const money = v => v == null ? "" : "$" + Number(v).toFixed(2);
 const unit = u => UNIT[u] || u;
@@ -263,7 +280,8 @@ async function loadStores() {
 async function locate(params, how) {
   $("locNote").textContent = "Looking for stores near you…";
   const r = await api("/nearby?" + new URLSearchParams(params));
-  state.nearby = r.stores;
+  // stores across a region border are left out: verdicts are judged against your region
+  state.nearby = r.region ? r.stores.filter(st => st.region === r.region) : r.stores;
   if (r.region) {
     $("region").value = r.region;
     localStorage.setItem("fso.region", r.region);
@@ -272,13 +290,15 @@ async function locate(params, how) {
   const regionName = $("region").selectedOptions[0] ? $("region").selectedOptions[0].textContent : "";
   const parts = [];
   if (r.region) parts.push(`Region: ${regionName}${r.state ? " (" + r.state + ")" : ""}.`);
-  if (r.stores.length) parts.push(`Nearest store: ${r.stores[0].name}, ${r.stores[0].city || ""}${
-    r.stores[0].distance_miles != null ? " (" + r.stores[0].distance_miles + " mi)" : ""}.`);
+  const near = state.nearby[0];
+  if (near) parts.push(`Nearest Kroger-family store: ${near.name}, ${near.city || ""}${
+    near.distance_miles != null ? " (" + near.distance_miles + " mi)" : ""}.`);
+  else if (r.stores.length) parts.push("No Kroger-family store nearby in your region.");
   if (r.note) parts.push(r.note);
   $("locNote").textContent = parts.join(" ") || "Couldn't find anything for that location.";
   localStorage.setItem("fso.locate", how);
-  if (r.stores.length) {
-    $("store").value = r.stores[0].id;
+  if (near) {
+    $("store").value = near.id;
     await pickStore();
   }
 }
@@ -306,7 +326,8 @@ function useLocation() {
 }
 
 async function loadItems() {
-  state.items = await api("/items?region=" + $("region").value);
+  const region = $("region").value;
+  [state.items, state.reports] = await Promise.all([api("/items?region=" + region), api("/reports?region=" + region)]);
   state.tableDirty = true;
   render();
 }
@@ -327,7 +348,7 @@ async function pickStore() {
     return;
   }
   state.ref = s;
-  if (s.region && s.region !== $("region").value) {   // a national view: score against the store's own region
+  if (s.region && $("region").value === "US") {   // a national view: score against the store's own region
     $("region").value = s.region;
     localStorage.setItem("fso.region", s.region);
     await loadItems();
@@ -445,6 +466,14 @@ function refCell(it) {
     d.description ? `<span class="sub">${esc(d.description)}${d.size ? " · " + esc(d.size) : ""}</span>` : ""}`;
 }
 
+function reportsCell(it) {
+  const list = state.reports[it.commodity] || [];
+  if (!list.length) return "";
+  return `<div class="reports"><span class="chip t2 unconf" title="Typed in by shoppers. Not checked.">user-reported · unconfirmed</span>${
+    list.map(r => `<div>${esc(r.store)}: <b>${money(r.price)}</b> <span class="when">${shortDate(r.date)}</span></div>`).join("")}</div>`;
+}
+const shortDate = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
 function buildTable() {
   state.tableDirty = false;
   const fruitOnly = $("fruitOnly").checked;
@@ -457,12 +486,15 @@ function buildTable() {
     }
     const v = state.prices[it.commodity];
     html += `<tr data-c="${it.commodity}">
-      <td class="item"><span class="iname">${esc(it.name)}</span> <span class="unit">per ${unit(it.unit)}</span></td>
+      <td class="item"><span class="iname">${esc(it.name)}</span> <span class="unit">per ${unit(it.unit)}</span>${
+        it.scaled_from ? `<span class="sub" title="BLS no longer publishes this item for this region">national price ${
+          it.region_factor >= 1 ? "+" : "−"}${Math.abs((it.region_factor - 1) * 100).toFixed(0)}% for this region (from regional ads)</span>`
+        : it.region_from ? `<span class="sub">national price (no regional data)</span>` : ""}</td>
       <td class="num fair" data-label="Fair">${money(it.fair_price)}</td>
       <td class="num range" data-label="Normal at stores">${money(it.normal_range[0])}–${money(it.normal_range[1])}</td>
       <td class="usual">${it.usual_verdict ? `${chip(it.usual_verdict)} <span class="sub">${pct(it.vs_usual_pct)} vs. usual ${money(it.usual_price)}</span>`
                              : `<span class="sub">not enough history</span>`}</td>
-      <td class="ref">${refCell(it)}</td>
+      <td class="ref">${refCell(it)}${reportsCell(it)}</td>
       <td class="num shelf"><label class="pricebox"><span>$</span><input type="number" min="0" step="0.01"
             inputmode="decimal" enterkeyhint="next" placeholder="shelf" data-c="${it.commodity}"
             value="${v != null ? v : ""}" aria-label="Shelf price for ${esc(it.name)}"></label></td>
@@ -470,8 +502,10 @@ function buildTable() {
       <td class="value"></td>
     </tr>`;
   }
-  document.querySelector("table").classList.toggle("noref", !state.ref);
-  if (state.ref) $("refHead").textContent = state.ref.name;
+  const anyReports = Object.keys(state.reports).length > 0;
+  document.querySelector("table").classList.toggle("noref", !state.ref && !anyReports);
+  $("refHead").textContent = state.ref ? `${state.ref.name} · other stores` : "Other stores";
+  $("share").hidden = !state.items.length;
   $("rows").innerHTML = html || `<tr><td colspan="8" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
   const first = state.items[0];
   $("asOf").textContent = first ? `Predictions for ${first.as_of}, anchored on BLS prices to ${first.based_on_bls_month}. ` +
@@ -510,6 +544,24 @@ $("useRef").addEventListener("click", () => {
   state.tableDirty = true;
   rank();
 });
+$("shareGo").addEventListener("click", async () => {
+  const store = $("shareStore").value.trim();
+  const region = $("region").value;
+  const prices = Object.fromEntries(Object.entries(state.prices).filter(([, v]) => v > 0));
+  if (!Object.keys(prices).length) { $("shareNote").textContent = "Type at least one shelf price above first."; return; }
+  if (store.length < 2) { $("shareNote").textContent = "Enter the store's name."; return; }
+  if (region === "US") { $("shareNote").textContent = "Pick your region first (or find stores by ZIP code)."; return; }
+  localStorage.setItem("fso.shareStore", store);
+  try {
+    const zip = /^\d{5}$/.test($("zip").value) ? $("zip").value : null;
+    const r = await api("/reports", { method: "POST", headers: { "Content-Type": "application/json" },
+                                     body: JSON.stringify({ store, region, zip, prices }) });
+    const bad = Object.entries(r.refused);
+    $("shareNote").textContent = `Saved ${r.saved} price${r.saved === 1 ? "" : "s"} for ${store}. Thanks!` +
+      (bad.length ? " Not saved: " + bad.map(([k, why]) => `${(state.items.find(i => i.commodity === k) || {}).name || k} (${why})`).join("; ") + "." : "");
+    await loadItems();
+  } catch (e) { $("shareNote").textContent = "Couldn't save: " + e.message; }
+});
 $("zipGo").addEventListener("click", async () => {
   const z = $("zip").value.trim();
   if (!/^\d{5}$/.test(z)) { $("locNote").textContent = "Enter a 5-digit ZIP code."; return; }
@@ -526,6 +578,7 @@ $("geo").addEventListener("click", async () => {
     $("fruitOnly").checked = localStorage.getItem("fso.fruitOnly") === "1";
     const geoOk = setupGeo();
     $("zip").value = localStorage.getItem("fso.zip") || "";
+    $("shareStore").value = localStorage.getItem("fso.shareStore") || "";
     await loadRegions();
     await Promise.all([loadStores(), loadItems()]);
     // Next visit: find the nearest store again the same way as last time.
