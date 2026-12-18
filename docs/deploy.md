@@ -12,12 +12,14 @@ database. The repository is public, so Actions minutes are free. Nothing here ha
 Either of these free tiers works. The database is about 290 MB today (mostly the 10 years of USDA prices).
 Each weekly retrain adds about 2 MB of saved model, so you'll want to delete old `model_run` rows now and then.
 
-- **Neon** (https://neon.tech): free tier, 0.5 GB. Create a project, pick a US region, Postgres 16.
+- **Neon** (https://neon.tech): free tier, 0.5 GB. Create a project and pick a US region (Postgres 16 or newer).
 - **Supabase** (https://supabase.com): free tier, 500 MB. Create a project, then Settings > Database.
 
 Copy the connection string. It looks like `postgresql://user:password@host/dbname?sslmode=require`. Change
 the start to `postgresql+psycopg://` (that tells SQLAlchemy which driver to use). On Supabase, use the
-"Session pooler" string, because GitHub runners can't reach its IPv6-only direct address.
+"Session pooler" string, because GitHub runners can't reach its IPv6-only direct address. On Neon, turn
+"Connection pooling" off in the Connect dialog: the direct host (no `-pooler` in its name) is the one to use for
+the copy in step 2, and works for the daily job too.
 
 ### 2. Copy your local database into it
 
@@ -28,7 +30,8 @@ Docker Desktop running, paste your connection string (either form works):
 .\scripts\move-to-hosted-db.ps1 -Url "postgresql://user:password@host/dbname?sslmode=require"
 ```
 
-It stops the local worker, dumps the local database, restores it into the hosted one, deletes the dump file, and
+It stops the local worker, dumps the local database, restores it into the hosted one (replacing any tables already
+there, so it is safe to run again), deletes the dump file, and
 prints `fso db-info` for both databases so you can check that the row counts match. It ends by printing the exact
 `DATABASE_URL` value for step 3. If PowerShell refuses to run scripts, run `Set-ExecutionPolicy -Scope Process
 Bypass` in the same window first.
@@ -40,7 +43,7 @@ Use the plain `postgresql://` form of the URL here, without `+psycopg`.
 ```powershell
 docker compose exec -T db pg_dump -U fso -Fc -f /tmp/fso.dump fso
 docker compose cp db:/tmp/fso.dump fso.dump
-docker run --rm -v "${PWD}:/work" postgres:16 pg_restore --no-owner --no-privileges -d "<url>" /work/fso.dump
+docker run --rm -v "${PWD}:/work" postgres:16 pg_restore --clean --if-exists --no-owner --no-privileges -d "<url>" /work/fso.dump
 Remove-Item fso.dump
 ```
 </details>

@@ -9,7 +9,8 @@
 
   The URL can be in either form (postgresql:// or postgresql+psycopg://). The script:
     1. stops the local worker, so nothing writes while the copy is made,
-    2. dumps the local database to fso.dump and restores it into the hosted one,
+    2. dumps the local database to fso.dump and restores it into the hosted one, replacing any of the app's
+       tables already there (so the script is safe to run twice),
     3. deletes fso.dump,
     4. runs `fso db-info` against the hosted database, so you can compare its row counts with the local ones,
     5. prints the DATABASE_URL value to paste into the GitHub secret.
@@ -28,6 +29,7 @@ $rest = $Url -replace '^(postgresql\+psycopg|postgresql|postgres)://', ''
 if ($rest -eq $Url) { throw "The URL should start with postgresql:// (copy it from Neon or Supabase)." }
 $plainUrl = "postgresql://$rest"
 $appUrl = "postgresql+psycopg://$rest"
+if ($rest -match '-pooler\.') { Write-Warning "This is a Neon pooled URL. If the restore fails, use the direct one (the same host without '-pooler')." }
 if ($rest -notmatch 'sslmode=') { Write-Warning "The URL has no sslmode=require. Neon and Supabase need SSL; add ?sslmode=require if the restore fails." }
 
 Write-Host "== Local database before the copy"
@@ -48,7 +50,7 @@ if ($LASTEXITCODE -ne 0) { throw "Couldn't copy the dump out of the container." 
 
 try {
     Write-Host "`n== Restoring into the hosted database (a few minutes for ~300 MB)"
-    docker run --rm -v "${PWD}:/work" postgres:16 pg_restore --no-owner --no-privileges -d "$plainUrl" /work/fso.dump
+    docker run --rm -v "${PWD}:/work" postgres:16 pg_restore --clean --if-exists --no-owner --no-privileges -d "$plainUrl" /work/fso.dump
     if ($LASTEXITCODE -ne 0) {
         Write-Warning ("pg_restore reported errors. Errors about the 'public' schema or extensions are normal on " +
                        "hosted Postgres; check that the row counts below match the local ones.")
