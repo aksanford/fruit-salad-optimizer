@@ -28,8 +28,8 @@ from fso import catalog
 from fso import features as F
 
 log = logging.getLogger("fso.region_scale")
-WINDOWS_WEEKS = (4, 8, 13, 26, 52)
-SHRINKS = (0.25, 0.5, 0.75, 1.0)
+WINDOWS_WEEKS = (4, 8, 13, 26, 52, 104)
+SHRINKS = (0.1, 0.15, 0.25, 0.5, 0.75, 1.0)
 CENSUS_REGIONS = [r for r in catalog.PREDICTION_REGIONS if r != "US"]
 MIN_TEST_MONTHS = 24
 

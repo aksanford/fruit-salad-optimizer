@@ -132,7 +132,7 @@ that region's USDA ads sit from the national ads (`fso/region_scale.py`):
     regional = national x exp(k x median over the last W weeks of log(regional ad / national ad))
 
 Ads are sale prices, so their regional gap need not match the shelf-price gap. `fso train` tests every window W
-(4, 8, 13, 26, 52 weeks) and shrinkage k (0.25 to 1) on every month that has both a regional and a national BLS
+(4, 8, 13, 26, 52, 104 weeks) and shrinkage k (0.1 to 1) on every month that has both a regional and a national BLS
 price (current items, and every item before BLS ended its regional series): predict the regional gap from the
 ads of the weeks before, and score the mean absolute error. The baseline is k = 0, the national price as is.
 The best (W, k) is used only if it beats the baseline; the model run's `region_scaling` metrics show the
