@@ -21,6 +21,17 @@ def index():
     return FileResponse(WEB / "index.html")
 
 
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def manifest():
+    """Lets a phone add the page to its home screen as an app."""
+    return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/icon.svg", include_in_schema=False)
+def icon():
+    return FileResponse(WEB / "icon.svg", media_type="image/svg+xml")
+
+
 @app.get("/health")
 def health():
     with tx() as conn:

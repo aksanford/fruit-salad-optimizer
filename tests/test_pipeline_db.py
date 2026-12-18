@@ -39,6 +39,8 @@ def test_web_page_and_store_endpoints():
     client = TestClient(app)
     page = client.get("/")
     assert page.status_code == 200 and "Fruit Salad Optimizer" in page.text
+    assert client.get("/manifest.webmanifest").json()["start_url"] == "/"
+    assert client.get("/icon.svg").headers["content-type"].startswith("image/svg")
     if not client.get("/prices").json():
         pytest.skip("no predictions (run test_end_to_end first)")
     items = client.get("/items", params={"region": "MW"}).json()

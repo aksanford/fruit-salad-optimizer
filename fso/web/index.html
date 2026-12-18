@@ -3,6 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2f6f4f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fruit Salad">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
 <title>Fruit Salad Optimizer</title>
 <style>
   :root {
@@ -54,6 +60,55 @@
   .err { color: var(--over); }
   details { font-size: 14px; }
   details p { margin: 6px 0; }
+  .pricebox { display: inline-flex; align-items: center; gap: 2px; }
+  .pricebox span { color: var(--muted); }
+
+  /* Phones: controls stack, the top 5 scroll sideways, and each item becomes a card. */
+  @media (max-width: 720px) {
+    body { font-size: 16px; }
+    header { padding: 16px 14px 4px; }
+    h1 { font-size: 22px; }
+    header p { font-size: 14px; }
+    main { padding: 8px 10px 28px; gap: 12px; }
+    .card { padding: 12px; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .controls label.field { grid-column: 1 / -1; }
+    select { width: 100%; min-width: 0; font-size: 16px; padding: 10px; }
+    button { padding: 10px 12px; }
+    .check { font-size: 16px; }
+    .check input { width: 20px; height: 20px; }
+    .salad { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; gap: 8px; padding-bottom: 4px;
+             margin: 0 -12px; padding-left: 12px; padding-right: 12px; }
+    .pick { flex: 0 0 72%; scroll-snap-align: start; }
+    table, thead, tbody, tr, td { display: block; min-width: 0; }
+    thead { display: none; }
+    table { min-width: 0; }
+    tr.cat td { background: none; padding: 14px 2px 4px; border: 0; text-transform: uppercase; letter-spacing: .04em; }
+    tr[data-c] { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center;
+                 border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+    tr[data-c] td { border: 0; padding: 0; text-align: left; }
+    td.item { grid-column: 1; }
+    td.item .iname { font-weight: 600; }
+    td.shelf { grid-column: 2; grid-row: 1 / span 2; text-align: right; }
+    td.shelf input { width: 104px; font-size: 18px; padding: 10px 8px; }
+    td.fair, td.range { grid-column: 1; font-size: 14px; }
+    td.fair::before, td.range::before { content: attr(data-label) " "; color: var(--muted); }
+    td.range { grid-row: 3; }
+    td.usual { grid-column: 1 / -1; font-size: 14px; }
+    td.usual .sub { display: inline; }
+    td.range { white-space: nowrap; }
+    td.store { grid-column: 1; }
+    td.value { grid-column: 2; text-align: right; }
+    td.value .advice { text-align: left; }
+    tr.priced td.value { border-top: 1px dashed var(--line); padding-top: 8px; align-self: stretch; }
+    td.value:has(.advice) { display: contents; }
+    td.value:has(.advice) .chip { grid-column: 2; justify-self: end; border-top: 0; }
+    td.value:has(.advice) .advice { grid-column: 1 / -1; }
+    tr[data-c]:not(.priced) td.store, tr[data-c]:not(.priced) td.value { display: none; }
+    tr.priced td.store { border-top: 1px dashed var(--line); padding-top: 8px; }
+    td.store .sub { display: inline; margin-left: 4px; }
+    .table-wrap { overflow: visible; }
+  }
   footer { max-width: 1100px; margin: 0 auto; padding: 0 20px 30px; color: var(--muted); font-size: 12px; }
 </style>
 </head>
@@ -130,7 +185,7 @@ const TIER = {  // verdict -> colour class, cheapest first
 };
 const UNIT = { lb: "lb", "12oz": "12 oz", each: "each", pint: "pint" };
 const $ = id => document.getElementById(id);
-const state = { items: [], prices: {}, ranked: null, storeDetails: {} };
+const state = { items: [], prices: {}, ranked: null, storeDetails: {}, tableDirty: true };
 
 const money = v => v == null ? "" : "$" + Number(v).toFixed(2);
 const unit = u => UNIT[u] || u;
@@ -173,16 +228,19 @@ async function loadStores() {
 
 async function loadItems() {
   state.items = await api("/items?region=" + $("region").value);
+  state.tableDirty = true;
   render();
 }
 
 async function pickStore() {
   const id = $("store").value;
   state.storeDetails = {};
+  state.tableDirty = true;
   if (!id) { $("storeNote").textContent = ""; return; }
   const s = await api("/stores/" + encodeURIComponent(id) + "/prices");
   state.prices = { ...s.prices };
   state.storeDetails = s.details || {};
+  state.tableDirty = true;
   if (s.region && s.region !== $("region").value) {   // a national view: score against the store's own region
     $("region").value = s.region;
     localStorage.setItem("fso.region", s.region);
@@ -250,15 +308,35 @@ function renderSalad() {
                                        : "No item has enough price history yet to compare with its usual price."}</p>`;
   const left = r.withPrices ? r.salad.others.length : 0;
   $("saladNote").textContent = r.withPrices
-    ? (left ? `${left} other priced item${left > 1 ? "s" : ""} didn't make the cut: see the table for why.` : "")
+    ? (left ? `${left} other priced item${left > 1 ? "s" : ""} didn't make the cut: see the prices below for why.` : "")
     : "Type shelf prices below (or pick a store) to rank what this store charges.";
 }
 
+function verdictCells(a) {
+  return {
+    store: a ? `${chip(a.verdict)}<span class="sub">${ordinal(a.store_percentile)} pct, ${pct(a.vs_fair_price_pct)} vs. fair</span>` : "",
+    value: a ? chip(a.value_verdict) + (a.advice ? `<div class="advice">${esc(a.advice)}</div>` : "") : "",
+  };
+}
+
+// The rows are rebuilt only when the items, the filter or the store change. While you type a price, only the
+// verdict cells are updated, so the box you are typing in (and a phone's keyboard) stays put.
 function renderTable() {
+  if (state.tableDirty) buildTable();
   const byCommodity = {};
   if (state.ranked && state.ranked.all) {
     for (const i of [...state.ranked.all.best_buys, ...state.ranked.all.others]) byCommodity[i.commodity] = i;
   }
+  for (const tr of $("rows").querySelectorAll("tr[data-c]")) {
+    const c = verdictCells(byCommodity[tr.dataset.c]);
+    tr.querySelector("td.store").innerHTML = c.store;
+    tr.querySelector("td.value").innerHTML = c.value;
+    tr.classList.toggle("priced", !!byCommodity[tr.dataset.c]);
+  }
+}
+
+function buildTable() {
+  state.tableDirty = false;
   const fruitOnly = $("fruitOnly").checked;
   let html = "", cat = null;
   for (const it of state.items) {
@@ -267,30 +345,24 @@ function renderTable() {
       cat = it.category;
       html += `<tr class="cat"><td colspan="7">${cat === "fruit" ? "Fruit" : cat === "vegetable" ? "Vegetables" : esc(cat)}</td></tr>`;
     }
-    const a = byCommodity[it.commodity];
     const d = state.storeDetails[it.commodity];
     const v = state.prices[it.commodity];
-    html += `<tr>
-      <td>${esc(it.name)} <span class="unit">per ${unit(it.unit)}</span>${
+    html += `<tr data-c="${it.commodity}">
+      <td class="item"><span class="iname">${esc(it.name)}</span> <span class="unit">per ${unit(it.unit)}</span>${
         d && d.description ? `<span class="sub">${esc(d.description)}${d.size ? " · " + esc(d.size) : ""}${
           d.promo && d.regular && d.promo < d.regular ? " · on sale" : ""}</span>` : ""}</td>
-      <td class="num">${money(it.fair_price)}</td>
-      <td class="num">${money(it.normal_range[0])}–${money(it.normal_range[1])}</td>
-      <td>${it.usual_verdict ? `${chip(it.usual_verdict)} <span class="sub">${pct(it.vs_usual_pct)} vs. ${money(it.usual_price)}</span>`
+      <td class="num fair" data-label="Fair">${money(it.fair_price)}</td>
+      <td class="num range" data-label="Normal at stores">${money(it.normal_range[0])}–${money(it.normal_range[1])}</td>
+      <td class="usual">${it.usual_verdict ? `${chip(it.usual_verdict)} <span class="sub">${pct(it.vs_usual_pct)} vs. usual ${money(it.usual_price)}</span>`
                              : `<span class="sub">not enough history</span>`}</td>
-      <td class="num"><input type="number" min="0" step="0.01" inputmode="decimal" data-c="${it.commodity}"
-            value="${v != null ? v : ""}" aria-label="Shelf price for ${esc(it.name)}"></td>
-      <td>${a ? `${chip(a.verdict)}<span class="sub">${ordinal(a.store_percentile)} pct, ${pct(a.vs_fair_price_pct)} vs. fair</span>` : ""}</td>
-      <td>${a ? chip(a.value_verdict) + (a.advice ? `<div class="advice">${esc(a.advice)}</div>` : "") : ""}</td>
+      <td class="num shelf"><label class="pricebox"><span>$</span><input type="number" min="0" step="0.01"
+            inputmode="decimal" enterkeyhint="next" placeholder="shelf" data-c="${it.commodity}"
+            value="${v != null ? v : ""}" aria-label="Shelf price for ${esc(it.name)}"></label></td>
+      <td class="store"></td>
+      <td class="value"></td>
     </tr>`;
   }
-  // keep the cursor in the box being typed in
-  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.c : null;
   $("rows").innerHTML = html || `<tr><td colspan="7" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
-  if (focused) {
-    const el = document.querySelector(`input[data-c="${focused}"]`);
-    if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) {} }
-  }
   const first = state.items[0];
   $("asOf").textContent = first ? `Predictions for ${first.as_of}, anchored on BLS prices to ${first.based_on_bls_month}. ` +
                                   `Prices are per the unit shown (BLS prices strawberries per 12 oz).` : "";
@@ -301,8 +373,15 @@ $("rows").addEventListener("input", e => {
   if (!c) return;
   const v = parseFloat(e.target.value);
   if (v > 0) state.prices[c] = v; else delete state.prices[c];
-  if ($("store").value) { $("store").value = ""; state.storeDetails = {}; $("storeNote").textContent = "Edited prices."; }
+  if ($("store").value) { $("store").value = ""; $("storeNote").textContent = "Edited prices: the store's other prices are kept."; }
   scheduleRank();
+});
+$("rows").addEventListener("keydown", e => {
+  if (e.key !== "Enter" || !e.target.dataset.c) return;
+  e.preventDefault();
+  const boxes = [...$("rows").querySelectorAll("input[data-c]")];
+  const next = boxes[boxes.indexOf(e.target) + 1];
+  if (next) next.focus(); else e.target.blur();
 });
 $("region").addEventListener("change", async () => {
   localStorage.setItem("fso.region", $("region").value);
@@ -311,9 +390,10 @@ $("region").addEventListener("change", async () => {
 $("store").addEventListener("change", async () => {
   try { await pickStore(); await rank(); } catch (e) { showError(e); }
 });
-$("fruitOnly").addEventListener("change", () => { localStorage.setItem("fso.fruitOnly", $("fruitOnly").checked ? "1" : ""); rank(); });
+$("fruitOnly").addEventListener("change", () => { state.tableDirty = true; localStorage.setItem("fso.fruitOnly", $("fruitOnly").checked ? "1" : ""); rank(); });
 $("clear").addEventListener("click", () => {
-  state.prices = {}; state.storeDetails = {}; $("store").value = ""; $("storeNote").textContent = ""; rank();
+  state.prices = {}; state.storeDetails = {}; state.tableDirty = true;
+  $("store").value = ""; $("storeNote").textContent = ""; rank();
 });
 
 (async () => {

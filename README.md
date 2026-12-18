@@ -121,6 +121,17 @@ docker compose run --rm api fso train
 docker compose run --rm api fso predict
 docker compose up -d api          # then open http://localhost:8000
 ```
+**On your phone.** The page is built for phones: each item is a card, the top 5 scroll sideways, and the price
+boxes bring up the number keypad (Enter jumps to the next item). While the api container runs on your computer,
+a phone on the same Wi-Fi can open it:
+
+1. In PowerShell, run `ipconfig` and note the IPv4 Address of your Wi-Fi adapter, e.g. 192.168.1.23.
+2. On the phone, open http://192.168.1.23:8000 (your address). If it doesn't load, allow Docker Desktop through
+   Windows Defender Firewall on private networks.
+3. To keep it one tap away: Share > Add to Home Screen (iPhone) or menu > Add to Home screen (Android).
+
+Away from home Wi-Fi, the phone can't reach your computer; that needs the API hosted somewhere, which is a later step.
+
 After a rebuild (`docker compose up -d --build api`) the page picks up code changes. Run
 `docker compose run --rm api fso seed-demo --clear` before going back to real data.
 
@@ -156,7 +167,7 @@ fso/pipeline.py      ingest all -> re-predict if changed
 fso/scheduler.py     APScheduler jobs
 fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /commodities, /regions, /health
 fso/stores.py        stores with recent shelf prices (Kroger, CSV imports), for the web page's store picker
-fso/web/index.html   the web page: one file, no build step
+fso/web/             the web page (index.html, one file, no build step) and its home-screen manifest and icon
 fso/demo.py          synthetic data generator
 ```
 
