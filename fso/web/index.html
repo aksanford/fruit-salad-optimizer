@@ -60,6 +60,11 @@
   .err { color: var(--over); }
   details { font-size: 14px; }
   details p { margin: 6px 0; }
+  .locate { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .locate input { font: inherit; padding: 6px 8px; border: 1px solid #c9c6bd; border-radius: 6px; width: 110px; }
+  #locNote { margin: 0 0 12px; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
   .pricebox { display: inline-flex; align-items: center; gap: 2px; }
   .pricebox span { color: var(--muted); }
 
@@ -71,6 +76,9 @@
     header p { font-size: 14px; }
     main { padding: 8px 10px 28px; gap: 12px; }
     .card { padding: 12px; }
+    .locate { display: grid; grid-template-columns: 1fr 1fr; }
+    .locate input { width: 100%; font-size: 16px; padding: 10px; }
+    .locate #geo { grid-column: 1 / -1; }
     .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .controls label.field { grid-column: 1 / -1; }
     select { width: 100%; min-width: 0; font-size: 16px; padding: 10px; }
@@ -120,6 +128,13 @@
 
 <main>
   <section class="card">
+    <div class="locate">
+      <input id="zip" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="postal-code"
+             placeholder="ZIP code" aria-label="ZIP code">
+      <button id="zipGo" type="button">Find stores</button>
+      <button id="geo" type="button">📍 Use my location</button>
+    </div>
+    <p class="note" id="locNote"></p>
     <div class="controls">
       <label class="field">Region
         <select id="region"></select>
@@ -185,7 +200,7 @@ const TIER = {  // verdict -> colour class, cheapest first
 };
 const UNIT = { lb: "lb", "12oz": "12 oz", each: "each", pint: "pint" };
 const $ = id => document.getElementById(id);
-const state = { items: [], prices: {}, ranked: null, storeDetails: {}, tableDirty: true };
+const state = { items: [], prices: {}, ranked: null, storeDetails: {}, tableDirty: true, nearby: [] };
 
 const money = v => v == null ? "" : "$" + Number(v).toFixed(2);
 const unit = u => UNIT[u] || u;
@@ -220,10 +235,64 @@ async function loadRegions() {
 async function loadStores() {
   const region = $("region").value;
   const list = await api("/stores" + (region !== "US" ? "?region=" + region : ""));
-  $("store").innerHTML = `<option value="">Type my own prices</option>` + list.map(s =>
-    `<option value="${esc(s.id)}">${esc(s.name)} · ${s.items} items · ${s.as_of}</option>`).join("");
-  $("storeNote").textContent = list.length ? "" :
+  const near = state.nearby.filter(s => region === "US" || s.region === region);
+  const nearIds = new Set(near.map(s => s.id));
+  const opt = s => `<option value="${esc(s.id)}">${esc(s.name)} · ${s.items} items · ${s.as_of}</option>`;
+  const nearOpt = s => `<option value="${esc(s.id)}">${esc(s.name)}${s.city ? ", " + esc(s.city) : ""}${
+    s.distance_miles != null ? " · " + s.distance_miles + " mi" : ""}</option>`;
+  const rest = list.filter(s => !nearIds.has(s.id));
+  $("store").innerHTML = `<option value="">Type my own prices</option>` +
+    (near.length ? `<optgroup label="Near you">${near.map(nearOpt).join("")}</optgroup>` : "") +
+    (rest.length ? (near.length ? `<optgroup label="Other stores with recent prices">${rest.map(opt).join("")}</optgroup>`
+                                : rest.map(opt).join("")) : "");
+  $("storeNote").textContent = list.length || near.length ? "" :
     "No stores with recent shelf prices in this region yet. Type the prices you see instead.";
+}
+
+// Region and nearest stores from a ZIP code or the device's location; then the nearest store's prices.
+async function locate(params, how) {
+  $("locNote").textContent = "Looking for stores near you…";
+  const r = await api("/nearby?" + new URLSearchParams(params));
+  state.nearby = r.stores;
+  if (r.region) {
+    $("region").value = r.region;
+    localStorage.setItem("fso.region", r.region);
+  }
+  await Promise.all([loadStores(), loadItems()]);
+  const regionName = $("region").selectedOptions[0] ? $("region").selectedOptions[0].textContent : "";
+  const parts = [];
+  if (r.region) parts.push(`Region: ${regionName}${r.state ? " (" + r.state + ")" : ""}.`);
+  if (r.stores.length) parts.push(`Nearest store: ${r.stores[0].name}, ${r.stores[0].city || ""}${
+    r.stores[0].distance_miles != null ? " (" + r.stores[0].distance_miles + " mi)" : ""}.`);
+  if (r.note) parts.push(r.note);
+  $("locNote").textContent = parts.join(" ") || "Couldn't find anything for that location.";
+  localStorage.setItem("fso.locate", how);
+  if (r.stores.length) {
+    $("store").value = r.stores[0].id;
+    await pickStore();
+  }
+}
+
+function setupGeo() {
+  // Browsers only share location with HTTPS pages (or localhost).
+  if (!window.isSecureContext || !navigator.geolocation) {
+    $("geo").disabled = true;
+    $("geo").title = "Your browser only shares location with HTTPS pages. Use your ZIP code here.";
+    return false;
+  }
+  return true;
+}
+
+function useLocation() {
+  return new Promise((resolve, reject) => {
+    $("locNote").textContent = "Asking your device for its location…";
+    navigator.geolocation.getCurrentPosition(
+      pos => resolve(locate({ lat: pos.coords.latitude.toFixed(4), lon: pos.coords.longitude.toFixed(4) }, "geo")),
+      err => { $("locNote").textContent = err.code === 1 ? "Location is turned off for this page. Use your ZIP code instead."
+                                                          : "Couldn't get your location. Use your ZIP code instead.";
+               localStorage.removeItem("fso.locate"); resolve(); },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 });
+  });
 }
 
 async function loadItems() {
@@ -237,7 +306,13 @@ async function pickStore() {
   state.storeDetails = {};
   state.tableDirty = true;
   if (!id) { $("storeNote").textContent = ""; return; }
-  const s = await api("/stores/" + encodeURIComponent(id) + "/prices");
+  $("storeNote").textContent = "Getting today's prices at this store…";
+  let s;
+  try { s = await api("/stores/" + encodeURIComponent(id) + "/prices"); }
+  catch (e) {
+    $("storeNote").textContent = "No prices for this store today (Kroger lists none for these items). Type the prices you see instead.";
+    return;
+  }
   state.prices = { ...s.prices };
   state.storeDetails = s.details || {};
   state.tableDirty = true;
@@ -396,11 +471,29 @@ $("clear").addEventListener("click", () => {
   $("store").value = ""; $("storeNote").textContent = ""; rank();
 });
 
+$("zipGo").addEventListener("click", async () => {
+  const z = $("zip").value.trim();
+  if (!/^\d{5}$/.test(z)) { $("locNote").textContent = "Enter a 5-digit ZIP code."; return; }
+  localStorage.setItem("fso.zip", z);
+  try { await locate({ zip: z }, "zip"); await rank(); } catch (e) { showError(e); }
+});
+$("zip").addEventListener("keydown", e => { if (e.key === "Enter") $("zipGo").click(); });
+$("geo").addEventListener("click", async () => {
+  try { await useLocation(); await rank(); } catch (e) { showError(e); }
+});
+
 (async () => {
   try {
     $("fruitOnly").checked = localStorage.getItem("fso.fruitOnly") === "1";
+    const geoOk = setupGeo();
+    $("zip").value = localStorage.getItem("fso.zip") || "";
     await loadRegions();
     await Promise.all([loadStores(), loadItems()]);
+    // Next visit: find the nearest store again the same way as last time.
+    const how = localStorage.getItem("fso.locate");
+    if (how === "geo" && geoOk) await useLocation();
+    else if (how === "zip" && $("zip").value) await locate({ zip: $("zip").value }, "zip");
+    else if (!geoOk) $("locNote").textContent = "Enter your ZIP code to find your region and nearest Kroger-family store.";
     await rank();
   } catch (e) { showError(e); }
 })();

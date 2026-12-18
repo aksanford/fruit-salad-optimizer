@@ -66,3 +66,43 @@ def test_web_page_and_store_endpoints():
     finally:
         with tx() as conn:
             conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'TEST%'"))
+
+
+def test_live_store_prices_are_fetched_once_a_day_and_saved(monkeypatch):
+    """A Kroger store the daily job doesn't sample is priced on demand, saved, and read back from the database."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso import nearby as NB
+    from fso.api import app
+    from fso.db import init_db, tx
+
+    init_db()
+
+    class Fake:
+        calls = 0
+
+        def location(self, lid):
+            return {"locationId": lid, "chain": "RALPHS", "name": "Ralphs Test",
+                    "address": {"city": "Los Angeles", "state": "CA"}}
+
+        def products(self, term, lid):
+            Fake.calls += 1
+            if term != "bananas":
+                return []
+            return [{"description": "Banana", "categories": ["Produce"],
+                     "items": [{"size": "1 lb", "soldBy": "WEIGHT", "price": {"regular": 0.69, "promo": 0.59}}]}]
+
+    monkeypatch.setattr(NB, "_client", lambda: Fake())
+    with tx() as conn:
+        conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'LIVE1|%'"))
+    try:
+        client = TestClient(app)
+        got = client.get("/stores/kroger:LIVE1/prices").json()
+        assert got["prices"] == {"bananas": 0.59} and got["region"] == "W" and got["name"].startswith("Ralphs Test")
+        first = Fake.calls
+        client.get("/stores/kroger:LIVE1/prices")
+        assert Fake.calls == first                     # the second request reads today's saved prices
+    finally:
+        with tx() as conn:
+            conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'LIVE1|%'"))

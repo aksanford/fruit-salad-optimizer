@@ -128,9 +128,23 @@ def stores(region: str | None = None):
     return ST.list_stores(region)
 
 
+@app.get("/nearby")
+def nearby(zip: str | None = Query(None, pattern=r"^\d{5}$"), lat: float | None = Query(None, ge=-90, le=90),
+           lon: float | None = Query(None, ge=-180, le=180)):
+    """Your region and the nearest Kroger-family stores, from a ZIP code or a location (lat and lon)."""
+    from fso.nearby import nearby as _nearby
+    if not zip and (lat is None or lon is None):
+        raise HTTPException(422, "give zip, or lat and lon")
+    return _nearby(zip, lat, lon)
+
+
 @app.get("/stores/{store_id:path}/prices")
-def store_prices(store_id: str):
-    """The newest shelf price of each item at one store, ready to send to POST /best-buys."""
+def store_prices(store_id: str, live: bool = True):
+    """The newest shelf price of each item at one store, ready to send to POST /best-buys. For a Kroger store
+    without prices from today, `live` prices it now through Kroger's API (when the server has Kroger keys)."""
+    if live and store_id.startswith("kroger:"):
+        from fso.nearby import fetch_live
+        fetch_live(store_id.partition(":")[2])
     got = ST.store_prices(store_id)
     if not got:
         raise HTTPException(404, f"no recent shelf prices for store {store_id}")

@@ -30,9 +30,9 @@ ORDER BY o.source, store_key, c.slug, o.obs_date DESC
 def _label(source: str, key: str, raw: dict | None) -> str:
     raw = raw or {}
     if source == "kroger":
-        chain = (raw.get("chain") or "Kroger").title()
         place = ", ".join(p for p in (raw.get("city"), raw.get("state")) if p)
-        return f"{chain} #{key}" + (f" ({place})" if place else "")
+        name = raw.get("store_name") or f"{(raw.get('chain') or 'Kroger').title()} #{key}"
+        return name + (f" ({place})" if place else "")
     return key
 
 

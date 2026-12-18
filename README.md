@@ -132,6 +132,18 @@ a phone on the same Wi-Fi can open it:
 
 Away from home Wi-Fi, the phone can't reach your computer; that needs the API hosted somewhere, which is a later step.
 
+**Your region and nearest store, found for you.** Type your ZIP code and tap *Find stores*, or tap *Use my
+location*. The page sets your region (from the ZIP code, or from the nearest store's state) and lists the
+nearest Kroger-family stores (Kroger, Ralphs, Fry's, King Soopers, Harris Teeter...) within 50 miles. It picks
+the nearest one and fills in today's shelf prices there, including that store's weekly-ad sale prices. A store the
+daily job doesn't sample is priced on the spot through Kroger's API (about 7 calls, once a day per store; the
+prices are saved and feed the shelf-price check too). This needs your Kroger keys in `.env`, which the api
+container already reads. The page remembers your choice and does it again on your next visit.
+
+*Use my location* only works on an HTTPS page or on the computer itself (http://localhost:8000): browsers
+don't share location with a plain `http://192.168...` address, so on the phone over Wi-Fi the button is greyed
+out and the ZIP code does the same job. Once the API is hosted with HTTPS, the button works on the phone too.
+
 After a rebuild (`docker compose up -d --build api`) the page picks up code changes. Run
 `docker compose run --rm api fso seed-demo --clear` before going back to real data.
 
@@ -165,7 +177,8 @@ fso/seasonal.py      usual price for the time of year, and how far a normal year
 fso/best_buys.py     combine store and vs-usual percentiles, rank, advise
 fso/pipeline.py      ingest all -> re-predict if changed
 fso/scheduler.py     APScheduler jobs
-fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /commodities, /regions, /health
+fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /nearby, /commodities, /regions, /health
+fso/nearby.py        region and nearest Kroger-family stores from a ZIP code or location; live store prices
 fso/stores.py        stores with recent shelf prices (Kroger, CSV imports), for the web page's store picker
 fso/web/             the web page (index.html, one file, no build step) and its home-screen manifest and icon
 fso/demo.py          synthetic data generator
