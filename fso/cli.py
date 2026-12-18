@@ -61,10 +61,35 @@ def predict(day: str = typer.Option(None, help="YYYY-MM-DD, default today")):
 
 
 @app.command()
-def daily(retrain: bool = False):
+def daily(retrain: bool = False,
+          strict: bool = typer.Option(False, help="exit with an error if any source failed or there is no prediction "
+                                                  "for today (GitHub Actions then marks the run failed and emails you)")):
     """One full cycle: ingest, (re)train if needed, predict."""
     from fso.pipeline import daily as _daily
-    typer.echo(json.dumps(_daily(retrain), default=str))
+    result = _daily(retrain)
+    typer.echo(json.dumps(result, default=str))
+    if strict:
+        problems = [f"source failed: {s}" for s in result["failed_sources"]]
+        if not result["has_predictions_today"]:
+            problems.append("no prediction for today")
+        if problems:
+            typer.echo("; ".join(problems) + ". Run `fso diagnose` for details.", err=True)
+            raise typer.Exit(1)
+
+
+@app.command("db-info")
+def db_info():
+    """Check the database connection and show its size, the biggest tables and row counts (for free-tier limits)."""
+    from fso.db import info
+    typer.echo(info())
+
+
+@app.command()
+def prune(keep_models: int = typer.Option(4, help="how many of the newest saved models to keep")):
+    """Free space: drop the saved model file from all but the newest models. Their metrics and the predictions
+    they made stay. Each saved model is about 2 MB, which adds up on a 0.5 GB free database."""
+    from fso.db import prune_models
+    typer.echo(f"model files removed: {prune_models(keep_models)}")
 
 
 @app.command()
