@@ -486,9 +486,8 @@ function riseCell(it) {
   return `<span class="rise">▲ Price may increase soon<button type="button" class="info" aria-expanded="false"
       aria-label="Why: about this warning">i</button><span class="riseinfo" hidden>Shipping-point prices, what growers and
       packers charge when ${esc(it.name.toLowerCase())} leave the farm or port, rose ${r.shipping_point_change_pct}% over the
-      ${r.weeks} weeks to ${shortDate(r.as_of)} (USDA). Store prices tend to follow within 2 to 4 weeks. After a rise
-      like this, the average store price went up 10% or more the next month about 1 time in 4, against about 1 in 16
-      normally. It's a likely rise, not a sure one.</span></span>`;
+      ${r.weeks} weeks to ${shortDate(r.as_of)} (USDA). Store prices tend to follow within 2 to 4 weeks. For this item,
+      rises like this have often been followed by higher store prices within a month, but not always.</span></span>`;
 }
 
 document.addEventListener("click", e => {

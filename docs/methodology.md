@@ -161,7 +161,9 @@ the time (against 6% for any month), rose 5% or more half the time, and the aler
 could be scored on. So it is a good "prices are likely to go up soon" warning for lettuce, strawberries and
 tomatoes, not a promise. The web page shows it as "Price may increase soon" (`fso/rise_watch.py`, the `price_rise`
 field of `/items`) when an item's shipping-point index rose 20 log points (22%) or more over the 4 weeks to its
-newest week, and that week ended within the last 3 weeks. The analysis used the national index and BLS national prices; advertised (sale) prices
+newest week, and that week ended within the last 3 weeks. Only lettuce, strawberries and tomatoes get it: they
+had 41 of the 42 jumps, while oranges, grapefruit and potatoes had none in ten years (lemons one), so for them
+it would be a false alarm. The page doesn't quote the pooled odds, because they differ by item. The analysis used the national index and BLS national prices; advertised (sale) prices
 react much less (correlation 0.16 at a one- to two-week lead).
 
 **Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
