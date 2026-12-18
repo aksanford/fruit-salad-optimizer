@@ -43,6 +43,7 @@
   .pick .price { font-variant-numeric: tabular-nums; }
   .pick .why { font-size: 13px; color: var(--muted); margin-top: 4px; }
   .empty { color: var(--muted); }
+  .salad .empty { grid-column: 1 / -1; margin: 0; }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; min-width: 760px; }
   th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -65,6 +66,10 @@
   #locNote { margin: 0 0 12px; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
+  .reflabel { display: none; color: var(--muted); font-size: 13px; }
+  .sale { color: var(--great); font-size: 12px; font-weight: 600; }
+  table.noref .ref { display: none; }
+  #refHead { max-width: 160px; }
   .pricebox { display: inline-flex; align-items: center; gap: 2px; }
   .pricebox span { color: var(--muted); }
 
@@ -103,6 +108,9 @@
     td.fair::before, td.range::before { content: attr(data-label) " "; color: var(--muted); }
     td.range { grid-row: 3; }
     td.usual { grid-column: 1 / -1; font-size: 14px; }
+    td.ref { grid-column: 1 / -1; font-size: 14px; }
+    td.ref .reflabel { display: inline; }
+    td.ref .sub { display: inline; margin-left: 4px; }
     td.usual .sub { display: inline; }
     td.range { white-space: nowrap; }
     td.store { grid-column: 1; }
@@ -139,11 +147,12 @@
       <label class="field">Region
         <select id="region"></select>
       </label>
-      <label class="field">Store
-        <select id="store"><option value="">Type my own prices</option></select>
+      <label class="field">Compare with
+        <select id="store"><option value="">No comparison store</option></select>
       </label>
       <label class="check"><input type="checkbox" id="fruitOnly"> Fruit only</label>
-      <button id="clear" type="button">Clear prices</button>
+      <button id="clear" type="button">Clear my prices</button>
+      <button id="useRef" type="button" hidden>I'm shopping here</button>
     </div>
     <p class="note" id="storeNote"></p>
     <p class="note err" id="error" hidden></p>
@@ -165,7 +174,8 @@
             <th class="num">Fair price</th>
             <th class="num">Normal at stores</th>
             <th>Vs. usual for this time of year</th>
-            <th class="num">Shelf price</th>
+            <th class="ref" id="refHead">Nearby store</th>
+            <th class="num">Your shelf price</th>
             <th>Store verdict</th>
             <th>Value</th>
           </tr>
@@ -200,7 +210,7 @@ const TIER = {  // verdict -> colour class, cheapest first
 };
 const UNIT = { lb: "lb", "12oz": "12 oz", each: "each", pint: "pint" };
 const $ = id => document.getElementById(id);
-const state = { items: [], prices: {}, ranked: null, storeDetails: {}, tableDirty: true, nearby: [] };
+const state = { items: [], prices: {}, ranked: null, ref: null, refAssess: {}, tableDirty: true, nearby: [] };
 
 const money = v => v == null ? "" : "$" + Number(v).toFixed(2);
 const unit = u => UNIT[u] || u;
@@ -241,12 +251,12 @@ async function loadStores() {
   const nearOpt = s => `<option value="${esc(s.id)}">${esc(s.name)}${s.city ? ", " + esc(s.city) : ""}${
     s.distance_miles != null ? " · " + s.distance_miles + " mi" : ""}</option>`;
   const rest = list.filter(s => !nearIds.has(s.id));
-  $("store").innerHTML = `<option value="">Type my own prices</option>` +
+  const keep = $("store").value;
+  $("store").innerHTML = `<option value="">No comparison store</option>` +
     (near.length ? `<optgroup label="Near you">${near.map(nearOpt).join("")}</optgroup>` : "") +
     (rest.length ? (near.length ? `<optgroup label="Other stores with recent prices">${rest.map(opt).join("")}</optgroup>`
                                 : rest.map(opt).join("")) : "");
-  $("storeNote").textContent = list.length || near.length ? "" :
-    "No stores with recent shelf prices in this region yet. Type the prices you see instead.";
+  if (keep && [...$("store").options].some(o => o.value === keep)) $("store").value = keep;
 }
 
 // Region and nearest stores from a ZIP code or the device's location; then the nearest store's prices.
@@ -301,29 +311,42 @@ async function loadItems() {
   render();
 }
 
+// The comparison store (say, the nearest Kroger) is a reference point: its prices go in their own column and
+// never into yours, since you may be shopping anywhere. "I'm shopping here" copies them over when you are there.
 async function pickStore() {
   const id = $("store").value;
-  state.storeDetails = {};
+  state.ref = null; state.refAssess = {};
   state.tableDirty = true;
+  $("useRef").hidden = true;
   if (!id) { $("storeNote").textContent = ""; return; }
   $("storeNote").textContent = "Getting today's prices at this store…";
   let s;
   try { s = await api("/stores/" + encodeURIComponent(id) + "/prices"); }
   catch (e) {
-    $("storeNote").textContent = "No prices for this store today (Kroger lists none for these items). Type the prices you see instead.";
+    $("storeNote").textContent = "No prices for this store today (Kroger lists none for these items).";
     return;
   }
-  state.prices = { ...s.prices };
-  state.storeDetails = s.details || {};
-  state.tableDirty = true;
+  state.ref = s;
   if (s.region && s.region !== $("region").value) {   // a national view: score against the store's own region
     $("region").value = s.region;
     localStorage.setItem("fso.region", s.region);
     await loadItems();
   }
-  const missing = state.items.filter(i => !(i.commodity in s.prices)).map(i => i.name);
-  $("storeNote").textContent = `Prices from ${s.name}, newest ${s.as_of}.` +
-    (missing.length ? ` No price there for ${missing.join(", ")}: type one in if you have it.` : "");
+  await rankRef();
+  $("useRef").hidden = false;
+  $("storeNote").textContent = `Comparing with ${s.name}, prices from ${s.as_of}. Type the prices at your store below.`;
+}
+
+async function rankRef() {
+  state.refAssess = {};
+  state.tableDirty = true;
+  if (!state.ref) return;
+  const known = new Set(state.items.map(i => i.commodity));
+  const prices = Object.fromEntries(Object.entries(state.ref.prices).filter(([k]) => known.has(k)));
+  if (!Object.keys(prices).length) return;
+  const r = await api("/best-buys", { method: "POST", headers: { "Content-Type": "application/json" },
+                                     body: JSON.stringify({ prices, region: $("region").value, top: 99 }) });
+  for (const i of [...r.best_buys, ...r.others]) state.refAssess[i.commodity] = i;
 }
 
 let timer = null;
@@ -410,6 +433,18 @@ function renderTable() {
   }
 }
 
+function refCell(it) {
+  if (!state.ref) return "";
+  const p = state.ref.prices[it.commodity];
+  const d = (state.ref.details || {})[it.commodity] || {};
+  const a = state.refAssess[it.commodity];
+  const label = `<span class="reflabel">${esc(state.ref.name)}:</span> `;
+  if (p == null) return `${label}<span class="sub" style="display:inline">no price</span>`;
+  return `${label}<b>${money(p)}</b> ${a ? chip(a.verdict) : ""}${
+    d.promo && d.regular && d.promo < d.regular ? ' <span class="sale">on sale</span>' : ""}${
+    d.description ? `<span class="sub">${esc(d.description)}${d.size ? " · " + esc(d.size) : ""}</span>` : ""}`;
+}
+
 function buildTable() {
   state.tableDirty = false;
   const fruitOnly = $("fruitOnly").checked;
@@ -418,18 +453,16 @@ function buildTable() {
     if (fruitOnly && it.category !== "fruit") continue;
     if (it.category !== cat) {
       cat = it.category;
-      html += `<tr class="cat"><td colspan="7">${cat === "fruit" ? "Fruit" : cat === "vegetable" ? "Vegetables" : esc(cat)}</td></tr>`;
+      html += `<tr class="cat"><td colspan="8">${cat === "fruit" ? "Fruit" : cat === "vegetable" ? "Vegetables" : esc(cat)}</td></tr>`;
     }
-    const d = state.storeDetails[it.commodity];
     const v = state.prices[it.commodity];
     html += `<tr data-c="${it.commodity}">
-      <td class="item"><span class="iname">${esc(it.name)}</span> <span class="unit">per ${unit(it.unit)}</span>${
-        d && d.description ? `<span class="sub">${esc(d.description)}${d.size ? " · " + esc(d.size) : ""}${
-          d.promo && d.regular && d.promo < d.regular ? " · on sale" : ""}</span>` : ""}</td>
+      <td class="item"><span class="iname">${esc(it.name)}</span> <span class="unit">per ${unit(it.unit)}</span></td>
       <td class="num fair" data-label="Fair">${money(it.fair_price)}</td>
       <td class="num range" data-label="Normal at stores">${money(it.normal_range[0])}–${money(it.normal_range[1])}</td>
       <td class="usual">${it.usual_verdict ? `${chip(it.usual_verdict)} <span class="sub">${pct(it.vs_usual_pct)} vs. usual ${money(it.usual_price)}</span>`
                              : `<span class="sub">not enough history</span>`}</td>
+      <td class="ref">${refCell(it)}</td>
       <td class="num shelf"><label class="pricebox"><span>$</span><input type="number" min="0" step="0.01"
             inputmode="decimal" enterkeyhint="next" placeholder="shelf" data-c="${it.commodity}"
             value="${v != null ? v : ""}" aria-label="Shelf price for ${esc(it.name)}"></label></td>
@@ -437,7 +470,9 @@ function buildTable() {
       <td class="value"></td>
     </tr>`;
   }
-  $("rows").innerHTML = html || `<tr><td colspan="7" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
+  document.querySelector("table").classList.toggle("noref", !state.ref);
+  if (state.ref) $("refHead").textContent = state.ref.name;
+  $("rows").innerHTML = html || `<tr><td colspan="8" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
   const first = state.items[0];
   $("asOf").textContent = first ? `Predictions for ${first.as_of}, anchored on BLS prices to ${first.based_on_bls_month}. ` +
                                   `Prices are per the unit shown (BLS prices strawberries per 12 oz).` : "";
@@ -448,7 +483,6 @@ $("rows").addEventListener("input", e => {
   if (!c) return;
   const v = parseFloat(e.target.value);
   if (v > 0) state.prices[c] = v; else delete state.prices[c];
-  if ($("store").value) { $("store").value = ""; $("storeNote").textContent = "Edited prices: the store's other prices are kept."; }
   scheduleRank();
 });
 $("rows").addEventListener("keydown", e => {
@@ -460,17 +494,22 @@ $("rows").addEventListener("keydown", e => {
 });
 $("region").addEventListener("change", async () => {
   localStorage.setItem("fso.region", $("region").value);
-  try { await Promise.all([loadStores(), loadItems()]); await rank(); } catch (e) { showError(e); }
+  try { await Promise.all([loadStores(), loadItems()]); await rankRef(); await rank(); } catch (e) { showError(e); }
 });
 $("store").addEventListener("change", async () => {
   try { await pickStore(); await rank(); } catch (e) { showError(e); }
 });
 $("fruitOnly").addEventListener("change", () => { state.tableDirty = true; localStorage.setItem("fso.fruitOnly", $("fruitOnly").checked ? "1" : ""); rank(); });
 $("clear").addEventListener("click", () => {
-  state.prices = {}; state.storeDetails = {}; state.tableDirty = true;
-  $("store").value = ""; $("storeNote").textContent = ""; rank();
+  state.prices = {}; state.tableDirty = true; rank();
 });
 
+$("useRef").addEventListener("click", () => {
+  if (!state.ref) return;
+  state.prices = { ...state.ref.prices, ...state.prices };   // prices you typed win
+  state.tableDirty = true;
+  rank();
+});
 $("zipGo").addEventListener("click", async () => {
   const z = $("zip").value.trim();
   if (!/^\d{5}$/.test(z)) { $("locNote").textContent = "Enter a 5-digit ZIP code."; return; }

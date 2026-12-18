@@ -101,8 +101,10 @@ Open **http://localhost:8000** for the web page, or http://localhost:8000/docs f
 
 ### The web page
 
-Pick your region, then either pick a store (any Kroger store the daily job priced in the last two weeks, or a
-store from your own `fso import-csv` files) or type the shelf prices you see. The page shows, for every item:
+Use it at any store: type the shelf prices you see. Optionally pick a comparison store (the nearest Kroger, any
+Kroger store the daily job priced in the last two weeks, or a store from your own `fso import-csv` files). Its
+prices show in their own column as a reference point, with their verdicts; they don't replace yours. If you are
+at that store, *I'm shopping here* copies its prices into yours. The page shows, for every item:
 
 - the fair price and the normal range of store prices,
 - whether the item is pricey right now compared with its usual price for the time of year,
@@ -135,7 +137,8 @@ Away from home Wi-Fi, the phone can't reach your computer; that needs the API ho
 **Your region and nearest store, found for you.** Type your ZIP code and tap *Find stores*, or tap *Use my
 location*. The page sets your region (from the ZIP code, or from the nearest store's state) and lists the
 nearest Kroger-family stores (Kroger, Ralphs, Fry's, King Soopers, Harris Teeter...) within 50 miles. It picks
-the nearest one and fills in today's shelf prices there, including that store's weekly-ad sale prices. A store the
+the nearest one as the comparison store and shows today's shelf prices there, including that store's weekly-ad
+sale prices. A store the
 daily job doesn't sample is priced on the spot through Kroger's API (about 7 calls, once a day per store; the
 prices are saved and feed the shelf-price check too). This needs your Kroger keys in `.env`, which the api
 container already reads. The page remembers your choice and does it again on your next visit.
