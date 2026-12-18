@@ -35,10 +35,12 @@ EXTRA_SOURCES = {
 
 
 def ingest_all(only: list[str] | None = None, full_ams: bool = False, ams_since: date | None = None) -> int:
-    fns = {**SOURCES, **EXTRA_SOURCES, "ams": partial(ams.ingest, full=full_ams, since=ams_since),
-           "ams_terminal": partial(terminal.ingest, full=full_ams, since=ams_since),
-           **{k: partial({**SOURCES, **EXTRA_SOURCES}[k], full=full_ams, since=ams_since)
-              for k in ("ams_shipping_point", "ams_movement", "ams_truck")}}
+    """Run the daily sources (or the named ones, which may include EXTRA_SOURCES). --full and --since apply to
+    the USDA AMS reports, which can't tell by themselves that history is missing."""
+    fns = {**SOURCES, **EXTRA_SOURCES}
+    for name in ("ams", "ams_terminal", "ams_shipping_point", "ams_movement", "ams_truck"):
+        if name in fns:
+            fns[name] = partial(fns[name], full=full_ams, since=ams_since)
     names = only or list(SOURCES)
     return sum(run_source(name, fn) for name, fn in fns.items() if name in names)
 
