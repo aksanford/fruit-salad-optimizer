@@ -1,0 +1,20 @@
+# Temporary: probes candidate data sources from GitHub Actions (the network the daily job will have).
+name: research
+on:
+  push:
+    branches: [claude/project-thread-ukij99]
+    paths: [".github/workflows/research.yml", "research/**"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AMS_API_KEY: ${{ secrets.AMS_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip}
+      - run: pip install .
+      - run: bash research/probe.sh
