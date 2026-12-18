@@ -1,0 +1,10 @@
+{
+  "name": "Fruit Salad Optimizer",
+  "short_name": "Fruit Salad",
+  "description": "Fair produce prices, store verdicts and the top 5 buys.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f6f2",
+  "theme_color": "#2f6f4f",
+  "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

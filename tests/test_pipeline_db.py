@@ -26,6 +26,147 @@ def test_end_to_end():
     assert len(client.get("/prices", params={"region": "S"}).json()) == 9
 
 
+def test_web_page_and_store_endpoints():
+    """The web page's endpoints: items with verdicts, the store picker, and a store's prices."""
+    from datetime import date, timedelta
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso.api import app
+    from fso.db import commodity_ids, tx, upsert_prices
+
+    client = TestClient(app)
+    page = client.get("/")
+    assert page.status_code == 200 and "Fruit Salad Optimizer" in page.text
+    assert client.get("/manifest.webmanifest").json()["start_url"] == "/"
+    assert client.get("/icon.svg").headers["content-type"].startswith("image/svg")
+    if not client.get("/prices").json():
+        pytest.skip("no predictions (run test_end_to_end first)")
+    items = client.get("/items", params={"region": "MW"}).json()
+    assert {"fair_price", "normal_range", "category"} <= set(items[0])
+
+    with tx() as conn:
+        ids = commodity_ids(conn)
+        conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'TEST%'"))
+        upsert_prices(conn, [dict(source="kroger", price_type="store_shelf", commodity_id=ids[slug], region_code="MW",
+                                  obs_date=date.today() - timedelta(days=d), variant=f"TEST1|{d}lb", price=p,
+                                  raw={"chain": "KROGER", "city": "Cincinnati", "state": "OH"})
+                             for slug, p, d in (("bananas", 0.59, 1), ("bananas", 0.69, 3), ("lemons", 2.49, 1))])
+    try:
+        stores = client.get("/stores", params={"region": "MW"}).json()
+        test_store = next(s for s in stores if s["id"] == "kroger:TEST1")
+        assert test_store["items"] == 2 and "Cincinnati" in test_store["name"]
+        assert all(s["id"] != "kroger:TEST1" for s in client.get("/stores", params={"region": "W"}).json())
+        got = client.get("/stores/kroger:TEST1/prices").json()
+        assert got["prices"] == {"bananas": 0.59, "lemons": 2.49}   # newest price per item
+        ranked = client.post("/best-buys", json={"prices": got["prices"], "region": got["region"]}).json()
+        assert len(ranked["best_buys"]) + len(ranked["others"]) == 2
+        assert client.get("/stores/kroger:nope/prices").status_code == 404
+    finally:
+        with tx() as conn:
+            conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'TEST%'"))
+
+
+def test_live_store_prices_are_fetched_once_a_day_and_saved(monkeypatch):
+    """A Kroger store the daily job doesn't sample is priced on demand, saved, and read back from the database."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso import nearby as NB
+    from fso.api import app
+    from fso.db import init_db, tx
+
+    init_db()
+
+    class Fake:
+        calls = 0
+
+        def location(self, lid):
+            return {"locationId": lid, "chain": "RALPHS", "name": "Ralphs Test",
+                    "address": {"city": "Los Angeles", "state": "CA"}}
+
+        def products(self, term, lid):
+            Fake.calls += 1
+            if term != "bananas":
+                return []
+            return [{"description": "Banana", "categories": ["Produce"],
+                     "items": [{"size": "1 lb", "soldBy": "WEIGHT", "price": {"regular": 0.69, "promo": 0.59}}]}]
+
+    monkeypatch.setattr(NB, "_client", lambda: Fake())
+    with tx() as conn:
+        conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'LIVE1|%'"))
+    try:
+        client = TestClient(app)
+        got = client.get("/stores/kroger:LIVE1/prices").json()
+        assert got["prices"] == {"bananas": 0.59} and got["region"] == "W" and got["name"].startswith("Ralphs Test")
+        first = Fake.calls
+        client.get("/stores/kroger:LIVE1/prices")
+        assert Fake.calls == first                     # the second request reads today's saved prices
+    finally:
+        with tx() as conn:
+            conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'LIVE1|%'"))
+
+
+def test_regions_without_their_own_bls_series_are_scaled_from_national_with_ads():
+    """Drop recent regional BLS prices for strawberries (as BLS did in 2020): the regions get the national
+    price scaled by their USDA ad gap, not the national price as is."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso import demo, model
+    from fso.api import app
+    from fso.db import init_db, tx
+
+    init_db()
+    demo.clear()
+    demo.seed(years=4)
+    with tx() as conn:
+        conn.execute(text("""DELETE FROM price_observation po USING commodity c
+                             WHERE c.id = po.commodity_id AND c.slug = 'strawberries' AND po.source = 'demo'
+                               AND po.price_type = 'retail_avg' AND po.region_code IN ('NE', 'W')
+                               AND po.obs_date > current_date - 400"""))
+    model.train()
+    rs = model.latest_model()[1].region_scale
+    assert rs.enabled and rs.error < rs.baseline_error
+    assert model.predict() == 45                       # 43 measured + 2 scaled
+    client = TestClient(app)
+    nat = {i["commodity"]: i for i in client.get("/items", params={"region": "US"}).json()}
+    ne = {i["commodity"]: i for i in client.get("/items", params={"region": "NE"}).json()}
+    s = ne["strawberries"]
+    assert s["scaled_from"] == "US" and s["region"] == "NE"
+    # demo Northeast prices run 10% above national; the scaled price should land near that, not at national
+    assert 1.04 < s["fair_price"] / nat["strawberries"]["fair_price"] < 1.16
+    assert "scaled_from" not in ne["bananas"]
+
+
+def test_user_reported_prices_are_saved_shown_and_kept_out_of_stores():
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso.api import app
+    from fso.db import init_db, tx
+
+    init_db()
+    client = TestClient(app)
+    if not client.get("/items", params={"region": "MW"}).json():
+        pytest.skip("no predictions (run test_end_to_end first)")
+    with tx() as conn:
+        conn.execute(text("DELETE FROM price_observation WHERE source = 'user'"))
+    try:
+        fair = {i["commodity"]: i["fair_price"] for i in client.get("/items", params={"region": "MW"}).json()}
+        r = client.post("/reports", json={"store": "  Aldi   Main St ", "region": "MW",
+                                          "prices": {"bananas": fair["bananas"], "lemons": fair["lemons"] * 20}}).json()
+        assert r["saved"] == 1 and "lemons" in r["refused"]             # 20x the fair price: a typo
+        assert client.post("/reports", json={"store": "Aldi", "region": "US", "prices": {"bananas": 0.5}}).status_code == 422
+        got = client.get("/reports", params={"region": "MW"}).json()
+        assert got["bananas"][0]["store"] == "Aldi Main St"
+        assert client.get("/reports", params={"region": "W"}).json() == {}
+        assert all(not s["id"].startswith("user:") for s in client.get("/stores").json())
+    finally:
+        with tx() as conn:
+            conn.execute(text("DELETE FROM price_observation WHERE source = 'user'"))
+
 
 def test_prune_keeps_newest_models_and_daily_strict_reports_failures(monkeypatch):
     import pickle

@@ -55,10 +55,21 @@ class Client:
         r.raise_for_status()
         return []
 
-    def stores(self, zip_code: str, n: int) -> list[dict]:
-        """The n nearest supermarkets. Kroger also lists its fuel centers (ids with 'FC', chain 'HART')."""
-        locs = self.get("locations", {"filter.zipCode.near": zip_code, "filter.limit": 10})
+    def stores(self, zip_code: str | None, n: int, lat_lon: tuple[float, float] | None = None,
+               radius_miles: int = 10) -> list[dict]:
+        """The n nearest supermarkets to a ZIP code or a point. Kroger also lists its fuel centers (ids with
+        'FC', chain 'HART')."""
+        params = {"filter.limit": 10, "filter.radiusInMiles": radius_miles}
+        if lat_lon:
+            params["filter.latLong.near"] = f"{lat_lon[0]:.5f},{lat_lon[1]:.5f}"
+        else:
+            params["filter.zipCode.near"] = zip_code
+        locs = self.get("locations", params)
         return [loc for loc in locs if "FC" not in loc["locationId"] and loc.get("chain") != "HART"][:n]
+
+    def location(self, location_id: str) -> dict | None:
+        got = self.get(f"locations/{location_id}", {})
+        return got or None
 
     def products(self, term: str, location_id: str) -> list[dict]:
         return self.get("products", {"filter.term": term, "filter.locationId": location_id, "filter.limit": 25})
@@ -113,6 +124,23 @@ def pick(slug: str, products: list[dict]) -> dict | None:
     return best[1] if best else None
 
 
+def store_rows(client: Client, loc: dict, region: str, day: date, ids: dict[str, int], zip_code: str = "") -> list[dict]:
+    """One store's shelf prices for every item Kroger can price, as price_observation rows."""
+    lid = loc["locationId"]
+    rows = []
+    for slug in catalog.KROGER_MATCH:
+        got = pick(slug, client.products(catalog.KROGER_MATCH[slug].term, lid))
+        if not got:
+            continue
+        rows.append(dict(source=SOURCE, price_type="store_shelf", commodity_id=ids[slug],
+                         region_code=region, obs_date=day, variant=f"{lid}|{got['pack']}",
+                         price=got["price"],
+                         raw={**got, "store": lid, "chain": loc.get("chain"), "store_name": loc.get("name"), "zip": zip_code,
+                              "city": (loc.get("address") or {}).get("city"),
+                              "state": (loc.get("address") or {}).get("state")}))
+    return rows
+
+
 def ingest(day: date | None = None) -> tuple[int, int]:
     """One day's shelf prices at the sampled stores: about 46 stores x 7 searches = 320 product calls a day;
     Kroger's free tier allows 10,000."""
@@ -129,16 +157,7 @@ def ingest(day: date | None = None) -> tuple[int, int]:
                 if lid in seen or not region:
                     continue
                 seen.add(lid)
-                for slug in catalog.KROGER_MATCH:
-                    got = pick(slug, client.products(catalog.KROGER_MATCH[slug].term, lid))
-                    if not got:
-                        continue
-                    rows.append(dict(source=SOURCE, price_type="store_shelf", commodity_id=ids[slug],
-                                     region_code=region, obs_date=day, variant=f"{lid}|{got['pack']}",
-                                     price=got["price"],
-                                     raw={**got, "store": lid, "chain": loc.get("chain"), "zip": z,
-                                          "city": (loc.get("address") or {}).get("city"),
-                                          "state": (loc.get("address") or {}).get("state")}))
+                rows += store_rows(client, loc, region, day, ids, z)
     log.info("kroger: %d stores, %d prices", len(seen), len(rows))
     with tx() as conn:
         return len(rows), upsert_prices(conn, rows)

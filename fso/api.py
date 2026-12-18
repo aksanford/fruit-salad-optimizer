@@ -1,13 +1,35 @@
-"""Read-only HTTP API. Run with `uvicorn fso.api:app` (or `fso serve`)."""
+"""Read-only HTTP API and the web page at /. Run with `uvicorn fso.api:app` (or `fso serve`)."""
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from fso import best_buys as BB
+from fso import stores as ST
 from fso.db import tx
 from fso.model import rate_price
 
-app = FastAPI(title="Fruit Salad Optimizer", version="0.3.0")
+app = FastAPI(title="Fruit Salad Optimizer", version="0.4.0")
+WEB = Path(__file__).resolve().parent / "web"
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    """The web page: pick a region and a store (or type shelf prices), see verdicts and the top 5 buys."""
+    return FileResponse(WEB / "index.html")
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def manifest():
+    """Lets a phone add the page to its home screen as an app."""
+    return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/icon.svg", include_in_schema=False)
+def icon():
+    return FileResponse(WEB / "icon.svg", media_type="image/svg+xml")
 
 
 @app.get("/health")
@@ -84,3 +106,74 @@ def best_buys(body: ShelfPrices):
 def best_buys_season(region: str = "US", top: int = Query(5, ge=1), category: str | None = None):
     """Without shelf prices: which items are cheapest compared with their usual price for the time of year."""
     return BB.rank(BB.latest_rows(region), None, top, category)
+
+
+@app.get("/items")
+def items(region: str = "US"):
+    """Every item with a current prediction: fair price, the normal range of store prices, and how today's fair
+    price compares with the item's usual price for the time of year. What the web page shows before you enter
+    any shelf prices."""
+    out = []
+    for row in BB.latest_rows(region).values():
+        low = row["store_low"] if row.get("store_low") is not None else row["p10"]
+        high = row["store_high"] if row.get("store_high") is not None else row["p90"]
+        out.append({**BB.assess(row, None), "normal_range": [round(low, 2), round(high, 2)],
+                    "as_of": row["target_date"], "based_on_bls_month": row["anchor_date"]})
+    return sorted(out, key=lambda i: (i["category"], i["name"]))
+
+
+@app.get("/stores")
+def stores(region: str | None = None):
+    """Stores with shelf prices from the last two weeks (Kroger's API, or your own CSV imports)."""
+    return ST.list_stores(region)
+
+
+@app.get("/nearby")
+def nearby(zip: str | None = Query(None, pattern=r"^\d{5}$"), lat: float | None = Query(None, ge=-90, le=90),
+           lon: float | None = Query(None, ge=-180, le=180)):
+    """Your region and the nearest Kroger-family stores, from a ZIP code or a location (lat and lon)."""
+    from fso.nearby import nearby as _nearby
+    if not zip and (lat is None or lon is None):
+        raise HTTPException(422, "give zip, or lat and lon")
+    return _nearby(zip, lat, lon)
+
+
+@app.get("/stores/{store_id:path}/prices")
+def store_prices(store_id: str, live: bool = True):
+    """The newest shelf price of each item at one store, ready to send to POST /best-buys. For a Kroger store
+    without prices from today, `live` prices it now through Kroger's API (when the server has Kroger keys)."""
+    if live and store_id.startswith("kroger:"):
+        from fso.nearby import fetch_live
+        fetch_live(store_id.partition(":")[2])
+    got = ST.store_prices(store_id)
+    if not got:
+        raise HTTPException(404, f"no recent shelf prices for store {store_id}")
+    return got
+
+
+class Report(BaseModel):
+    store: str = Field(min_length=2, max_length=80, description="the store's name as the shopper typed it")
+    region: str = Field(description="census region: NE, MW, S or W")
+    zip: str | None = Field(None, pattern=r"^\d{5}$")
+    prices: dict[str, float] = Field(description="commodity slug -> shelf price in its unit")
+
+
+@app.post("/reports")
+def report_prices(body: Report):
+    """Save shelf prices a shopper saw at a store. They are shown as user-reported and unconfirmed, and never
+    feed the model."""
+    from fso import reports as RP
+    if body.region not in ("NE", "MW", "S", "W"):
+        raise HTTPException(422, "pick your region (Northeast, Midwest, South or West) first")
+    if not body.prices or any(p <= 0 for p in body.prices.values()):
+        raise HTTPException(422, "prices must be positive")
+    fair = {slug: row["p50"] for slug, row in BB.latest_rows(body.region).items()}
+    return RP.save(body.store, body.region, body.prices, fair, body.zip)
+
+
+@app.get("/reports")
+def reported_prices(region: str = "US"):
+    """Shelf prices shoppers reported in the last two weeks, newest first, up to 3 stores per item.
+    User-reported and unconfirmed."""
+    from fso import reports as RP
+    return RP.recent(region)
