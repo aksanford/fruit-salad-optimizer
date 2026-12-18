@@ -36,7 +36,7 @@ def test_movement_parse_sums_pounds_by_week_and_splits_imports():
          "ttd 10000 lb units": 50},
         {**base, "report_begin_date": "12/15/2026", "import/Export": "E (export)", "1 lb units": 9_000_000},
     ]
-    out = {r["series_code"]: r["value"] for r in supply.parse_movement(rows)}
+    out = {r["series_code"]: r["value"] for k in ("DOM", "IMP") for r in supply.parse_movement(rows, k)}
     assert out == {"MOVE_DOM:lemons": 3.0, "MOVE_IMP:lemons": 0.5}
 
 

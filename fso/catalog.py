@@ -229,7 +229,12 @@ SHIPPING_POINT_REPORTS = {
     "columbia": ("2389",),
     "onley": ("2397", "2398"),             # Virginia Eastern Shore tomatoes and potatoes
 }
-MOVEMENT_REPORT = "3283"       # WA_FV170: national daily movement (truck, air, boat), domestic and imports
+# Daily shipment volumes. Imports come from the national report (WA_FV170, every port of entry); domestic
+# shipments from each field office's report, which covers its own growing districts. Taking imports from one and
+# domestic rows from the others means no load is counted twice.
+MOVEMENT_IMPORT_REPORT = "3283"
+MOVEMENT_DOMESTIC_REPORTS = ("2899", "3127", "3119", "3105", "2925", "3123", "3031", "2768", "3165", "2793",
+                             "2717", "2762", "3332", "3170", "3125")
 TRUCK_RATE_REPORT = "2375"     # FVWTRK: national weekly truck rates by district and destination city
 
 # Which rows of the supply reports describe each item. Broader than the terminal matchers: shipping-point and

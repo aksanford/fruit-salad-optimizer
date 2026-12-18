@@ -27,8 +27,9 @@ def sp_office(office, slugs):
 
 
 tasks = {f"sp_{o}": (lambda o=o, s=s: sp_office(o, s)) for o, s in catalog.SHIPPING_POINT_REPORTS.items()}
-full = have("ams_movement") is None
-tasks["movement"] = lambda: supply.ingest_movement(full=full)
+with tx() as conn:   # first run only had imports: backfill domestic shipments once
+    dom = conn.execute(text("SELECT count(*) FROM covariate_observation WHERE series_code LIKE 'MOVE_DOM:%'")).scalar()
+tasks["movement"] = lambda: supply.ingest_movement(full=dom < 1000)
 tasks["truck"] = lambda: supply.ingest_truck(full=have("ams_truck") is None)
 tasks["drought"] = macro.ingest_drought
 tasks["fx"] = macro.ingest_fx

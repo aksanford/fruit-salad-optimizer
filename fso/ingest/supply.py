@@ -9,8 +9,9 @@ supply, not a retail price in a region:
   key (office | variety | package | size | district). Like wholesale prices they are only used as changes of the
   same key over time (features.chained_index), so packages never need converting.
 * Shipment volumes (`MOVE_DOM:<item>`, `MOVE_IMP:<item>`): weekly sum of what was shipped from US growing
-  districts and what was imported, in millions of pounds, from the national daily movement report
-  (catalog.MOVEMENT_REPORT, which already combines every office, so nothing is counted twice).
+  districts and what was imported, in millions of pounds, from the daily movement reports (imports from the
+  national report, domestic shipments from each field office's: catalog.MOVEMENT_IMPORT_REPORT and
+  MOVEMENT_DOMESTIC_REPORTS).
 * Truck rates (`TRUCK:<item>:<district>|<destination>`): weekly mean $ per load from a growing district to a
   city, from the national truck rate report (catalog.TRUCK_RATE_REPORT).
 """
@@ -135,7 +136,8 @@ def parse_shipping_point(rows: list[dict], office: str, reasons: dict | None = N
                  source="ams_shipping_point") for (slug, wk, key), v in acc.items()]
 
 
-def parse_movement(rows: list[dict], reasons: dict | None = None) -> list[dict]:
+def parse_movement(rows: list[dict], keep: str, reasons: dict | None = None) -> list[dict]:
+    """keep: 'IMP' (imports) or 'DOM' (domestic shipments); other rows are dropped."""
     def drop(why):
         if reasons is not None:
             reasons[why] = reasons.get(why, 0) + 1
@@ -156,9 +158,10 @@ def parse_movement(rows: list[dict], reasons: dict | None = None) -> list[dict]:
         if lbs is None:
             drop("no_volume")
             continue
-        kind = "IMP" if str(_get(r, "import/export") or "").upper().startswith("I") else "DOM"
-        if str(_get(r, "import/export") or "").upper().startswith("E"):
-            drop("export")
+        flow = str(_get(r, "import/export") or "D").upper()[:1]
+        kind = {"I": "IMP", "D": "DOM"}.get(flow)
+        if kind != keep:
+            drop("other_flow")
             continue
         acc[(slug, kind, _week_end(d))] += lbs / 1e6
         drop("kept")
@@ -221,7 +224,9 @@ def ingest_shipping_point(full: bool = False, since: date | None = None) -> tupl
 
 
 def ingest_movement(full: bool = False, since: date | None = None) -> tuple[int, int]:
-    return _run("ams_movement", [(catalog.MOVEMENT_REPORT, parse_movement)], 8, full, since)
+    jobs = [(catalog.MOVEMENT_IMPORT_REPORT, lambda rows: parse_movement(rows, "IMP"))]
+    jobs += [(slug, lambda rows: parse_movement(rows, "DOM")) for slug in catalog.MOVEMENT_DOMESTIC_REPORTS]
+    return _run("ams_movement", jobs, 8, full, since)
 
 
 def ingest_truck(full: bool = False, since: date | None = None) -> tuple[int, int]:
