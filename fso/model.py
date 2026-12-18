@@ -197,7 +197,7 @@ def _shelf_with_predictions(frames: dict, bundle: Bundle) -> pd.DataFrame:
 
 def latest_model() -> tuple[int, Bundle] | None:
     with tx() as conn:
-        row = conn.execute(text("SELECT id, artifact FROM model_run ORDER BY id DESC LIMIT 1")).first()
+        row = conn.execute(text("SELECT id, artifact FROM model_run WHERE artifact IS NOT NULL ORDER BY id DESC LIMIT 1")).first()
     return (row.id, pickle.loads(row.artifact)) if row else None
 
 

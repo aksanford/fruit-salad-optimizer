@@ -35,20 +35,36 @@ def _has_prediction_for(day: date) -> bool:
         return bool(conn.execute(text("SELECT 1 FROM prediction WHERE target_date = :d LIMIT 1"), {"d": day}).first())
 
 
+def _last_ingest_run_id() -> int:
+    with tx() as conn:
+        return conn.execute(text("SELECT coalesce(max(id), 0) FROM ingest_run")).scalar()
+
+
+def _failed_sources(after_id: int) -> list[str]:
+    with tx() as conn:
+        return list(conn.execute(text("SELECT source FROM ingest_run WHERE id > :i AND status = 'failed' ORDER BY id"),
+                                 {"i": after_id}).scalars())
+
+
 def daily(force_retrain: bool = False) -> dict:
-    """The job the scheduler runs. Retrains when asked or when no model exists yet."""
+    """The job the scheduler runs. Retrains when asked or when no model exists yet. The result lists the sources
+    that failed (not the ones skipped for lack of a key), so `fso daily --strict` can fail the GitHub Actions run."""
+    first_run = _last_ingest_run_id()
     changed = ingest_all()
+    failed = _failed_sources(first_run)
     retrained = None
     if force_retrain or model.latest_model() is None:
         try:
             retrained = model.train()
         except RuntimeError as e:  # no data yet (e.g. no API keys): keep the worker alive
             log.warning("training skipped: %s", e)
-            return {"rows_changed": changed, "retrained_model_run": None, "predictions_written": 0}
+            return {"rows_changed": changed, "retrained_model_run": None, "predictions_written": 0,
+                    "failed_sources": failed, "has_predictions_today": False}
     today = date.today()
     n = 0
     if changed or retrained or not _has_prediction_for(today):
         n = model.predict(today)
-    result = {"rows_changed": changed, "retrained_model_run": retrained, "predictions_written": n}
+    result = {"rows_changed": changed, "retrained_model_run": retrained, "predictions_written": n,
+              "failed_sources": failed, "has_predictions_today": _has_prediction_for(today)}
     log.info("daily run: %s", result)
     return result

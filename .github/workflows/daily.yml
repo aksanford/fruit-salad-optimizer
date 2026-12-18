@@ -14,6 +14,10 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+  actions: write            # only for the keep-alive step below
+
 concurrency:
   group: daily              # never two runs writing to the database at once
   cancel-in-progress: false
@@ -48,14 +52,27 @@ jobs:
         if: steps.check.outputs.skip != 'true'
       - run: fso init-db
         if: steps.check.outputs.skip != 'true'
+      # --strict fails the run (and GitHub emails you) when a source failed or there is no prediction for today.
+      # The steps below still run, so the summary page shows what went wrong.
       - name: Ingest, retrain on Sundays or when asked, predict
         if: steps.check.outputs.skip != 'true'
         run: |
           if [ "${{ github.event.schedule }}" = "0 16 * * 0" ] || [ "${{ inputs.retrain }}" = "true" ]; then
-            fso daily --retrain
+            fso daily --retrain --strict
           else
-            fso daily
+            fso daily --strict
           fi
+      - name: Keep only the newest saved models (free-tier space)
+        if: always() && steps.check.outputs.skip != 'true'
+        run: fso prune --keep-models 4
       - name: Data health report
         if: always() && steps.check.outputs.skip != 'true'
-        run: fso diagnose | head -60 >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          { echo '```'; fso db-info; echo; fso diagnose | head -80; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # GitHub turns off scheduled workflows in a public repo after 60 days with no commits. Re-enabling the
+      # workflow through the API every Sunday resets that clock, without pushing any commit.
+      - name: Keep the schedule alive
+        if: always() && github.event_name == 'schedule' && github.event.schedule == '0 16 * * 0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/daily.yml/enable"

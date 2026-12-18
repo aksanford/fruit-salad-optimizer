@@ -84,3 +84,36 @@ def upsert_covariates(conn: Connection, rows: list[dict]) -> int:
     for r in rows:
         changed += len(conn.execute(_COV_UPSERT, r).all())
     return changed
+
+
+_TABLES = ("price_observation", "covariate_observation", "prediction", "model_run", "ingest_run", "commodity", "region")
+
+
+def info() -> str:
+    """Connection check plus sizes, for `fso db-info`. The password in the URL is never printed."""
+    url = engine().url
+    lines = [f"connected to {url.host or 'local socket'} / {url.database} as {url.username}"]
+    with tx() as conn:
+        lines.append(conn.execute(text("SELECT version()")).scalar().split(" on ")[0])
+        size = conn.execute(text("SELECT pg_database_size(current_database())")).scalar()
+        lines.append(f"database size: {size / 2**20:.0f} MB")
+        present = set(conn.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).scalars())
+        for t in _TABLES:
+            if t not in present:
+                lines.append(f"  {t:<22} (missing: run `fso init-db`)")
+                continue
+            n = conn.execute(text(f"SELECT count(*) FROM {t}")).scalar()
+            mb = conn.execute(text("SELECT pg_total_relation_size(CAST(:t AS regclass))"), {"t": t}).scalar() / 2**20
+            lines.append(f"  {t:<22} {n:>10,} rows {mb:>8.1f} MB")
+        if "model_run" in present:
+            kept = conn.execute(text("SELECT count(*) FROM model_run WHERE artifact IS NOT NULL")).scalar()
+            lines.append(f"saved model files: {kept} (`fso prune` keeps the newest few)")
+    return "\n".join(lines)
+
+
+def prune_models(keep: int) -> int:
+    """Null out the pickled artifact of every model_run but the newest `keep`. Returns how many were cleared."""
+    keep = max(keep, 1)  # never remove the model that predict() uses
+    with tx() as conn:
+        return conn.execute(text("""UPDATE model_run SET artifact = NULL WHERE artifact IS NOT NULL AND id NOT IN
+                                    (SELECT id FROM model_run ORDER BY id DESC LIMIT :k)"""), {"k": keep}).rowcount

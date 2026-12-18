@@ -8,6 +8,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A throwaway Postgres, so the end-to-end test (init-db, train, predict, API) runs too. That is the same
+    # path the daily workflow takes against the hosted database.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fso
+          POSTGRES_PASSWORD: fso
+          POSTGRES_DB: fso
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U fso" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://fso:fso@localhost:5432/fso
+      FSO_TEST_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
