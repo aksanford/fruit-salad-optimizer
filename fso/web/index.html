@@ -57,6 +57,10 @@
   .t0 { color: var(--great); } .t1 { color: var(--good); } .t2 { color: var(--typical); }
   .t3 { color: var(--above); } .t4 { color: var(--over); }
   .advice { color: var(--above); font-size: 13px; }
+  .rise { display: block; margin-top: 4px; font-size: 12px; font-weight: 600; color: var(--above); }
+  .info { width: 18px; height: 18px; padding: 0; margin-left: 4px; border-radius: 50%; border: 1px solid currentColor;
+          background: none; color: inherit; font: italic 700 11px/16px Georgia, serif; cursor: pointer; vertical-align: 1px; }
+  .riseinfo { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--muted); max-width: 34em; }
   tr.cat td { background: #faf9f6; font-weight: 600; font-size: 13px; color: var(--muted); }
   .err { color: var(--over); }
   details { font-size: 14px; }
@@ -474,6 +478,27 @@ function reportsCell(it) {
 }
 const shortDate = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
+// "Price may increase soon": shipping-point prices (what packers charge as produce leaves the farm or port)
+// jumped over the last 4 weeks. Store prices tend to follow within 2-4 weeks (docs/methodology.md, section 2).
+function riseCell(it) {
+  const r = it.price_rise;
+  if (!r || !r.warning) return "";
+  return `<span class="rise">▲ Price may increase soon<button type="button" class="info" aria-expanded="false"
+      aria-label="Why: about this warning">i</button><span class="riseinfo" hidden>Shipping-point prices, what growers and
+      packers charge when ${esc(it.name.toLowerCase())} leave the farm or port, rose ${r.shipping_point_change_pct}% over the
+      ${r.weeks} weeks to ${shortDate(r.as_of)} (USDA). Store prices tend to follow within 2 to 4 weeks. After a rise
+      like this, the average store price went up 10% or more the next month about 1 time in 4, against about 1 in 16
+      normally. It's a likely rise, not a sure one.</span></span>`;
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("button.info");
+  if (!b) return;
+  const box = b.nextElementSibling;
+  box.hidden = !box.hidden;
+  b.setAttribute("aria-expanded", String(!box.hidden));
+});
+
 function buildTable() {
   state.tableDirty = false;
   const fruitOnly = $("fruitOnly").checked;
@@ -489,7 +514,7 @@ function buildTable() {
       <td class="item"><span class="iname">${esc(it.name)}</span> <span class="unit">per ${unit(it.unit)}</span>${
         it.scaled_from ? `<span class="sub" title="BLS no longer publishes this item for this region">national price ${
           it.region_factor >= 1 ? "+" : "−"}${Math.abs((it.region_factor - 1) * 100).toFixed(0)}% for this region (from regional ads)</span>`
-        : it.region_from ? `<span class="sub">national price (no regional data)</span>` : ""}</td>
+        : it.region_from ? `<span class="sub">national price (no regional data)</span>` : ""}${riseCell(it)}</td>
       <td class="num fair" data-label="Fair">${money(it.fair_price)}</td>
       <td class="num range" data-label="Normal at stores">${money(it.normal_range[0])}–${money(it.normal_range[1])}</td>
       <td class="usual">${it.usual_verdict ? `${chip(it.usual_verdict)} <span class="sub">${pct(it.vs_usual_pct)} vs. usual ${money(it.usual_price)}</span>`

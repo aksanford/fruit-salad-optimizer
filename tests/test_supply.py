@@ -77,3 +77,19 @@ def test_supply_features_use_only_data_published_before_the_target():
     assert out.move_yoy.iloc[1] == 0 and out.imp_share.iloc[1] == 0
     out = F._peso_features(rows.copy(), cov)
     assert out.mxn_since_anchor.iloc[1] == 0
+
+
+def test_rise_warning_on_a_big_four_week_shipping_point_jump_only_when_recent():
+    from fso import rise_watch as RW
+    weeks = pd.date_range("2026-10-04", periods=10, freq="7D")       # Sundays to 2026-12-06
+    lemons = np.where(weeks >= pd.Timestamp("2026-11-22"), 13.0, 10.0)  # +30% in the last 3 weeks
+    sp = pd.concat([
+        pd.DataFrame({"series_code": "SP:lemons:a", "obs_date": weeks, "value": lemons}),
+        pd.DataFrame({"series_code": "SP:lemons:b", "obs_date": weeks, "value": lemons * 2}),
+        pd.DataFrame({"series_code": "SP:strawberries:a", "obs_date": weeks, "value": 20.0}),
+    ])
+    out = RW.changes(sp, date(2026, 12, 10))
+    assert out["lemons"]["warning"] and out["lemons"]["shipping_point_change_pct"] == 30.0
+    assert out["lemons"]["as_of"] == "2026-12-06"
+    assert not out["strawberries"]["warning"] and out["strawberries"]["shipping_point_change_pct"] == 0
+    assert RW.changes(sp, date(2027, 1, 20)) == {}                       # quotes too old: no warning

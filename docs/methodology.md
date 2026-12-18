@@ -159,7 +159,9 @@ prices at the same point (AUC 0.81). By six weeks ahead there is no signal left.
 prices rose 20% or more in four weeks" fired 122 times; the next month's retail price then rose 10% or more 26% of
 the time (against 6% for any month), rose 5% or more half the time, and the alert caught 32 of the 42 jumps it
 could be scored on. So it is a good "prices are likely to go up soon" warning for lettuce, strawberries and
-tomatoes, not a promise. The analysis used the national index and BLS national prices; advertised (sale) prices
+tomatoes, not a promise. The web page shows it as "Price may increase soon" (`fso/rise_watch.py`, the `price_rise`
+field of `/items`) when an item's shipping-point index rose 20 log points (22%) or more over the 4 weeks to its
+newest week, and that week ended within the last 3 weeks. The analysis used the national index and BLS national prices; advertised (sale) prices
 react much less (correlation 0.16 at a one- to two-week lead).
 
 **Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
