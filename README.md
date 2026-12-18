@@ -28,7 +28,8 @@ Potatoes, white        $ 0.94/lb    normal $0.72-$1.14   -5.3% vs usual (cheaper
  BLS avg retail prices (monthly) ─┐
  BLS CPI fruit & veg (monthly) ───┤
  USDA AMS advertised retail (wkly)┤    ┌────────────┐   ┌──────────────┐   ┌─────────────┐
- USDA AMS wholesale (daily/wkly) ─┼──▶ │  Postgres  │──▶│ features.py  │──▶│ LightGBM    │──▶ prediction table
+ USDA AMS wholesale (daily/wkly) ─┤
+ USDA AMS shipping point (daily) ─┼──▶ │  Postgres  │──▶│ features.py  │──▶│ LightGBM    │──▶ prediction table
  EIA diesel (weekly) ─────────────┤    │ (upserts,  │   │ as-of joins, │   │ quantile    │      │
  Open-Meteo weather (daily) ──────┤    │ ingest_run │   │ no leakage   │   │ p10/p50/p90 │      ▼
  Your store prices (CSV) ─────────┘    │ log)       │   └──────────────┘   └─────────────┘   FastAPI /check
@@ -77,6 +78,11 @@ so it doesn't depend on your laptop being on. It skips itself until set up: see 
 | [USDA AMS MyMarketNews](https://mymarketnews.ams.usda.gov/mars-api), report 3324 [National Retail Report](https://mymarketnews.ams.usda.gov/viewReport/3324) | Advertised supermarket prices by AMS region, 270+ retailers | Weekly (Fri) | Free | Implemented. Varieties and pack sizes parsed; `fso ams-audit` shows kept and dropped rows |
 | USDA AMS terminal-market reports | Wholesale prices in 11 city markets (14 with closed ones) | Daily | Same | Implemented (`ams_terminal`). Stored weekly; the model uses a chained wholesale index |
 | BLS Producer Price Index | What growers are paid, per item | Monthly | Same as BLS | Ingested (`bls_ppi`); tested and not used by the model (it didn't help) |
+| USDA AMS shipping-point reports (6 field offices) | What packers and importers charge, F.O.B. | Daily | Same as AMS | Implemented (`ams_shipping_point`); used by the model as a chained index |
+| USDA AMS movement reports | Weekly domestic shipments and imports, million lb | Daily | Same as AMS | `fso ingest --source ams_movement`; tested, not used (methodology section 2) |
+| USDA AMS truck rate report | $ per load from growing districts to cities | Weekly | Same as AMS | `--source ams_truck`; tested, not used |
+| [U.S. Drought Monitor](https://droughtmonitor.unl.edu/) | Drought severity index in the growing states | Weekly | None | `--source drought_monitor`; tested, not used |
+| FRED `DEXMXUS` | Mexican pesos per dollar | Daily | None | `--source fred`; tested, not used |
 | [Kroger developer API](https://developer.kroger.com/) | Shelf prices at ~46 Kroger-family stores | Daily | Free (client id and secret) | Implemented (`kroger`). Checks the store range; see methodology section 4 |
 | [Open-Meteo archive](https://open-meteo.com/) | Temp/precip at 11 growing areas (Salinas, Yuma, Immokalee, Culiacán, Guayaquil…) | Daily | None | Implemented |
 | EIA | Retail diesel, US + PADD regions | Weekly | Free | Implemented |

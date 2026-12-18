@@ -216,7 +216,8 @@ KROGER_MATCH = {
 # ---- Supply-side sources (fso.ingest.supply, fso.ingest.macro) -----------------------------------------------
 # USDA field-office shipping-point price reports (what packers and importers charge, F.O.B.) that quote at least
 # one of our items: office -> report slugs (fruit; vegetables; onions and potatoes; imports). Found with
-# `fso ams-reports --search "shipping point"`. Discontinued reports are kept for their history.
+# `fso ams-reports --search "shipping point"`. Raleigh, Thomasville, Columbia and Onley were tried and returned no
+# rows for our items over ten years, so they are left out.
 SHIPPING_POINT_REPORTS = {
     "fresno": ("2390", "2391"),            # California citrus, strawberries, Salinas/San Joaquin lettuce
     "phoenix": ("2402", "2403"),           # Arizona/Imperial lettuce, Mexican crossings (lemons, tomatoes)
@@ -224,10 +225,6 @@ SHIPPING_POINT_REPORTS = {
     "miami": ("2395", "2396"),             # imports through Florida ports (bananas, citrus)
     "idaho_falls": ("2393",),              # Idaho / Washington potatoes
     "benton_harbor": ("2388",),            # Midwest potatoes
-    "raleigh": ("2405", "2406"),           # Carolina tomatoes, potatoes
-    "thomasville": ("2410", "2411"),       # Georgia / Florida vegetables
-    "columbia": ("2389",),
-    "onley": ("2397", "2398"),             # Virginia Eastern Shore tomatoes and potatoes
 }
 # Daily shipment volumes. Imports come from the national report (WA_FV170, every port of entry); domestic
 # shipments from each field office's report, which covers its own growing districts. Taking imports from one and

@@ -39,7 +39,7 @@ DROUGHT_FEATURES = ["dsci", "dsci_chg_8w"]
 OPTIONAL_GROUPS = {"wholesale": WHOLESALE_FEATURES, "ppi": PPI_FEATURES, "shipping": SHIPPING_FEATURES,
                    "movement": MOVEMENT_FEATURES, "imports": IMPORT_FEATURES, "truck": TRUCK_FEATURES,
                    "peso": PESO_FEATURES, "drought": DROUGHT_FEATURES}
-KEPT_GROUPS = ["wholesale"]
+KEPT_GROUPS = ["wholesale", "shipping"]
 FEATURES = BASE_FEATURES + [f for g in KEPT_GROUPS for f in OPTIONAL_GROUPS[g]]
 MAX_WHOLESALE_GAP_DAYS = 28        # a series key quoted again after a longer pause starts a new chain
 
