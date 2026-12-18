@@ -30,8 +30,8 @@ lettuce and field-grown tomatoes. BLS has stopped publishing Red Delicious apple
 cherries (2019), sweet peppers, peaches and broccoli (2020), and Thompson grapes (2021), so they are left out
 even though USDA still reports their ads. Several of the nine are current nationally but not in every region.
 Bananas, lemons and potatoes are current everywhere, but strawberries, iceberg, romaine and grapefruit are mostly
-national only. Where a region's series has ended, the app uses the national figures and says so in the `region`
-field. `fso diagnose` lists every series and whether it is current.
+national only. Where a region's series has ended, the app scales the national price with USDA's regional ads
+(section 2b), or, if that doesn't pass its test, uses the national figures and says so. `fso diagnose` lists every series and whether it is current.
 
 ## 2. The fair price (p50)
 
@@ -173,6 +173,30 @@ delay.
 never saw. We compare it with the simplest alternative, "the price hasn't changed since the last BLS
 month". The model is only worth using if it beats that. Both errors are stored with every training run
 (`mape_p50` against `mape_naive_anchor` in `fso diagnose`).
+
+## 2b. Regions without their own BLS price
+
+For an item whose regional BLS series has ended, the regional fair price is the national one scaled by how far
+that region's USDA ads sit from the national ads (`fso/region_scale.py`):
+
+    regional = national x exp(k x median over the last W weeks of log(regional ad / national ad))
+
+Ads are sale prices, so their regional gap need not match the shelf-price gap. `fso train` tests every window W
+(4, 8, 13, 26, 52, 104 weeks) and shrinkage k (0.1 to 1) on every month that has both a regional and a national BLS
+price (current items, and every item before BLS ended its regional series): predict the regional gap from the
+ads of the weeks before, and score the mean absolute error. The baseline is k = 0, the national price as is.
+The best (W, k) is used only if it beats the baseline; the model run's `region_scaling` metrics show the
+result. The spread of the test errors is added to the scaled rows' band and store range (in quadrature), since a
+scaled price is less certain than a measured one. Scaled rows carry `scaled_from = 'US'` and `region_factor`,
+and the web page says "national price +6% for this region (from regional ads)".
+
+## User-reported prices
+
+Shoppers can save the prices they typed on the web page, with a store name (`POST /reports`). They are shown
+next to each item for two weeks as **user-reported · unconfirmed**. They are never used to calibrate anything
+(the store range is checked only against your CSV imports, and Kroger only as a chain check), and are not
+offered as comparison stores. A price under a fifth or over five times the fair price is refused as a likely
+typo or wrong unit.
 
 ## 3. How sure we are about the fair price (p10 to p90)
 

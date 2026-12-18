@@ -103,7 +103,61 @@ copy .env.example .env      # then paste in your API keys
 docker compose up -d --build
 ```
 Compose starts Postgres; the worker creates tables, does the first backfill, trains, predicts and then stays on schedule.
-The API runs at http://localhost:8000/docs.
+Open **http://localhost:8000** for the web page, or http://localhost:8000/docs for the API.
+
+### The web page
+
+Use it at any store: type the shelf prices you see. Optionally pick a comparison store (the nearest Kroger, any
+Kroger store the daily job priced in the last two weeks, or a store from your own `fso import-csv` files). Its
+prices show in their own column as a reference point, with their verdicts; they don't replace yours. If you are
+at that store, *I'm shopping here* copies its prices into yours. The page shows, for every item:
+
+- the fair price and the normal range of store prices,
+- whether the item is pricey right now compared with its usual price for the time of year,
+- the store verdict for your shelf price (great deal ... overpriced) and the combined value verdict, with advice
+  when an item is dear,
+
+and at the top, the five best-value buys at that store ("Fruit only" for an actual fruit salad). With no prices
+entered, the top 5 are the items that are cheapest right now compared with their usual price.
+
+The page needs predictions in the database. To try it on synthetic data first (PowerShell):
+```
+docker compose up -d db
+docker compose run --rm api fso init-db
+docker compose run --rm api fso seed-demo
+docker compose run --rm api fso train
+docker compose run --rm api fso predict
+docker compose up -d api          # then open http://localhost:8000
+```
+**On your phone.** The page is built for phones: each item is a card, the top 5 scroll sideways, and the price
+boxes bring up the number keypad (Enter jumps to the next item). While the api container runs on your computer,
+a phone on the same Wi-Fi can open it:
+
+1. In PowerShell, run `ipconfig` and note the IPv4 Address of your Wi-Fi adapter, e.g. 192.168.1.23.
+2. On the phone, open http://192.168.1.23:8000 (your address). If it doesn't load, allow Docker Desktop through
+   Windows Defender Firewall on private networks.
+3. To keep it one tap away: Share > Add to Home Screen (iPhone) or menu > Add to Home screen (Android).
+
+Away from home Wi-Fi, the phone can't reach your computer; that needs the API hosted somewhere, which is a later step.
+
+**Your region and nearest store, found for you.** Type your ZIP code and tap *Find stores*, or tap *Use my
+location*. The page sets your region (from the ZIP code, or from the nearest store's state) and lists the
+nearest Kroger-family stores (Kroger, Ralphs, Fry's, King Soopers, Harris Teeter...) within 50 miles. It picks
+the nearest one as the comparison store and shows today's shelf prices there, including that store's weekly-ad
+sale prices. A store the
+daily job doesn't sample is priced on the spot through Kroger's API (about 7 calls, once a day per store; the
+prices are saved and feed the shelf-price check too). This needs your Kroger keys in `.env`, which the api
+container already reads. The page remembers your choice and does it again on your next visit.
+
+**Prices other shoppers saw.** After typing prices you can save them with the store's name. Others in your
+region see them next to each item for two weeks, marked *user-reported · unconfirmed*; they never feed the model.
+
+*Use my location* only works on an HTTPS page or on the computer itself (http://localhost:8000): browsers
+don't share location with a plain `http://192.168...` address, so on the phone over Wi-Fi the button is greyed
+out and the ZIP code does the same job. Once the API is hosted with HTTPS, the button works on the phone too.
+
+After a rebuild (`docker compose up -d --build api`) the page picks up code changes. Run
+`docker compose run --rm api fso seed-demo --clear` before going back to real data.
 
 **Without Docker** (Python 3.11+ and a local Postgres 16):
 ```
@@ -135,7 +189,12 @@ fso/seasonal.py      usual price for the time of year, and how far a normal year
 fso/best_buys.py     combine store and vs-usual percentiles, rank, advise
 fso/pipeline.py      ingest all -> re-predict if changed
 fso/scheduler.py     APScheduler jobs
-fso/api.py           FastAPI: /prices, /check, /best-buys, /commodities, /regions, /health
+fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /nearby, /reports, /commodities, /regions, /health
+fso/nearby.py        region and nearest Kroger-family stores from a ZIP code or location; live store prices
+fso/region_scale.py  regional fair price from the national one with USDA regional ads, where BLS has no regional price
+fso/reports.py       prices shoppers report on the web page (unconfirmed)
+fso/stores.py        stores with recent shelf prices (Kroger, CSV imports), for the web page's store picker
+fso/web/             the web page (index.html, one file, no build step) and its home-screen manifest and icon
 fso/demo.py          synthetic data generator
 ```
 

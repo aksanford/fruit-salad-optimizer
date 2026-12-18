@@ -92,12 +92,16 @@ ALTER TABLE prediction ADD COLUMN IF NOT EXISTS usual       NUMERIC(10,4);
 ALTER TABLE prediction ADD COLUMN IF NOT EXISTS usual_sigma NUMERIC(10,4);
 ALTER TABLE prediction ADD COLUMN IF NOT EXISTS usual_years INT;
 
+-- v0.4: regional rows scaled from the national price with USDA regional ads (fso/region_scale.py).
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS scaled_from   TEXT;
+ALTER TABLE prediction ADD COLUMN IF NOT EXISTS region_factor NUMERIC(8,4);
+
 DROP VIEW IF EXISTS latest_prediction;
 CREATE VIEW latest_prediction AS
 SELECT DISTINCT ON (p.commodity_id, p.region_code)
        c.slug AS commodity, c.name AS commodity_name, c.category, c.unit, p.region_code, r.name AS region_name,
        p.target_date, p.anchor_date, p.p10, p.p50, p.p90, p.store_low, p.store_high,
-       p.usual, p.usual_sigma, p.usual_years, p.created_at, p.model_run_id
+       p.usual, p.usual_sigma, p.usual_years, p.created_at, p.model_run_id, p.scaled_from, p.region_factor
 FROM prediction p
 JOIN commodity c ON c.id = p.commodity_id
 JOIN region r ON r.code = p.region_code

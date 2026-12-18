@@ -145,18 +145,17 @@ def ams_sample(slug: str, days: int = 14):
 
 @app.command()
 def show(region: str = "US"):
-    """Print today's fair-price table, with each item's price compared with its usual for the time of year."""
-    from fso.api import prices
-    from fso.seasonal import rate_vs_usual
-    for r in prices(region):
-        lo = r["store_low"] if r["store_low"] is not None else r["p10"]
-        hi = r["store_high"] if r["store_high"] is not None else r["p90"]
-        vs = ""
-        if r.get("usual") is not None:
-            u = rate_vs_usual(float(r["p50"]), float(r["usual"]), float(r["usual_sigma"]))
-            vs = f"{u['vs_usual_pct']:+5.1f}% vs usual ({u['usual_verdict']})"
-        typer.echo(f"{r['commodity_name']:<22} ${float(r['p50']):>5.2f}/{r['unit']:<5} "
-                   f"normal ${float(lo):.2f}-${float(hi):.2f}  {vs:<40} (BLS month {r['anchor_date']})")
+    """Print today's fair-price table, with each item's price compared with its usual for the time of year.
+    The same rows the web page shows: a region without its own price gets the national one, scaled by
+    regional ads where that passed its test."""
+    from fso.api import items
+    for i in items(region):
+        lo, hi = i["normal_range"]
+        vs = f"{i['vs_usual_pct']:+5.1f}% vs usual ({i['usual_verdict']})" if "usual_verdict" in i else ""
+        src = (f" [national x{i['region_factor']:.3f}, regional ads]" if i.get("scaled_from")
+               else " [national price]" if i.get("region_from") else "")
+        typer.echo(f"{i['name']:<22} ${i['fair_price']:>5.2f}/{i['unit']:<5} "
+                   f"normal ${lo:.2f}-${hi:.2f}  {vs:<40} (BLS month {i['based_on_bls_month']}){src}")
 
 
 def _ordinal(n: int) -> str:
