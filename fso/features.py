@@ -30,7 +30,15 @@ BASE_FEATURES = [f for f in LEGACY_FEATURES if f != "wholesale_trend"]
 # `fso train` uses.
 WHOLESALE_FEATURES = ["wholesale_since_anchor", "wholesale_trend"]
 PPI_FEATURES = ["ppi_1m", "ppi_since_anchor"]
-OPTIONAL_GROUPS = {"wholesale": WHOLESALE_FEATURES, "ppi": PPI_FEATURES}
+SHIPPING_FEATURES = ["ship_since_anchor", "ship_trend"]
+MOVEMENT_FEATURES = ["move_yoy", "move_trend"]
+IMPORT_FEATURES = ["imp_share", "imp_yoy"]
+TRUCK_FEATURES = ["truck_since_anchor", "truck_yoy"]
+PESO_FEATURES = ["mxn_since_anchor", "mxn_yoy"]
+DROUGHT_FEATURES = ["dsci", "dsci_chg_8w"]
+OPTIONAL_GROUPS = {"wholesale": WHOLESALE_FEATURES, "ppi": PPI_FEATURES, "shipping": SHIPPING_FEATURES,
+                   "movement": MOVEMENT_FEATURES, "imports": IMPORT_FEATURES, "truck": TRUCK_FEATURES,
+                   "peso": PESO_FEATURES, "drought": DROUGHT_FEATURES}
 KEPT_GROUPS = ["wholesale"]
 FEATURES = BASE_FEATURES + [f for g in KEPT_GROUPS for f in OPTIONAL_GROUPS[g]]
 MAX_WHOLESALE_GAP_DAYS = 28        # a series key quoted again after a longer pause starts a new chain
@@ -202,6 +210,134 @@ def _ppi_features(df: pd.DataFrame, cov: pd.DataFrame, commodities: pd.DataFrame
     return df.drop(columns=["ppi_date", "log_ppi", "anchor_next", "ppi_anchor"])
 
 
+def chained_index(quotes: pd.DataFrame, by: list[str]) -> pd.DataFrame:
+    """Chained weekly log index from many quoted series (see wholesale_index for why): each series' log change
+    since its previous quote (at most MAX_WHOLESALE_GAP_DAYS earlier), the median change across series per `by`
+    group and week, summed over time. quotes: by + [series, obs_date, price]. Returns by + [obs_date, idx]."""
+    q = quotes[quotes.price > 0].sort_values("obs_date")
+    if q.empty:
+        return pd.DataFrame(columns=by + ["obs_date", "idx"])
+    g = q.groupby(by + ["series"])
+    gap = (q.obs_date - g.obs_date.shift()).dt.days
+    q = q.assign(d=np.log(q.price) - np.log(g.price.shift()))[gap.between(1, MAX_WHOLESALE_GAP_DAYS)]
+    d = q.groupby(by + ["obs_date"], as_index=False).d.median().sort_values("obs_date")
+    d["idx"] = d.groupby(by).d.cumsum()
+    return d[by + ["obs_date", "idx"]]
+
+
+def _cov_by_item(cov: pd.DataFrame, prefix: str, commodities: pd.DataFrame) -> pd.DataFrame:
+    """Covariate rows named '<prefix>:<slug>[:<series>]' with commodity_id and series columns added."""
+    c = cov[cov.series_code.str.startswith(prefix + ":")]
+    if c.empty:
+        return c.assign(commodity_id=pd.Series(dtype=int), series=pd.Series(dtype=str))
+    parts = c.series_code.str.split(":", n=2)
+    slug_to_id = dict(zip(commodities.slug, commodities.commodity_id))
+    c = c.assign(commodity_id=parts.str[1].map(slug_to_id), series=parts.str[2].fillna(""))
+    c = c.dropna(subset=["commodity_id"])
+    return c.assign(commodity_id=c.commodity_id.astype(int))
+
+
+def _index_features(df: pd.DataFrame, idx: pd.DataFrame, since: str, trend: str, trend_weeks: int = 4,
+                    lag_days: int = 0) -> pd.DataFrame:
+    """Two inputs from a national weekly log index per commodity: how far it moved between the anchor month and
+    the last two weeks before the target date, and its latest 4-week mean against the one `trend_weeks` earlier.
+    `lag_days` is how long after the week ends the data is published."""
+    by = ["commodity_id"]
+    if idx.empty:
+        df[since], df[trend] = np.nan, np.nan
+        return df
+    idx = idx.sort_values("obs_date").copy()
+    idx["obs_date"] = idx.obs_date + pd.Timedelta(days=lag_days)
+    g = idx.groupby(by).idx
+    idx["i2"] = g.transform(lambda s: s.rolling(2, min_periods=1).mean())
+    idx["i4"] = g.transform(lambda s: s.rolling(4, min_periods=2).mean())
+    idx["tr"] = idx.i4 - idx.groupby(by).i4.shift(trend_weeks)
+    df = _asof(df, idx[by + ["obs_date", "i2", "tr"]], "target_date", by, ["i2", "tr"], 21)
+    df["_am"] = df.anchor_date + pd.Timedelta(days=16)
+    df = _asof(df, idx[by + ["obs_date", "i4"]].rename(columns={"i4": "_ia"}), "_am", by, ["_ia"], 21)
+    df[since], df[trend] = df.i2 - df._ia, df.tr
+    return df.drop(columns=["i2", "tr", "_am", "_ia"])
+
+
+def _shipping_features(df: pd.DataFrame, cov: pd.DataFrame, commodities: pd.DataFrame) -> pd.DataFrame:
+    """Shipping-point (F.O.B.) prices: the same two inputs as wholesale, from a chained national index."""
+    sp = _cov_by_item(cov, "SP", commodities).rename(columns={"value": "price"})
+    return _index_features(df, chained_index(sp, ["commodity_id"]), "ship_since_anchor", "ship_trend")
+
+
+def _truck_features(df: pd.DataFrame, cov: pd.DataFrame, commodities: pd.DataFrame) -> pd.DataFrame:
+    """Truck rates out of the item's growing districts: change since the anchor month, and over 52 weeks."""
+    tr = _cov_by_item(cov, "TRUCK", commodities).rename(columns={"value": "price"})
+    return _index_features(df, chained_index(tr, ["commodity_id"]), "truck_since_anchor", "truck_yoy",
+                           trend_weeks=52, lag_days=2)
+
+
+def _weekly_sum_features(df: pd.DataFrame, cov: pd.DataFrame, commodities: pd.DataFrame) -> pd.DataFrame:
+    """Shipment volumes (domestic + imports, million lb a week). move_yoy: last 4 weeks against the same 4 weeks a
+    year earlier (log); move_trend: last 4 weeks against the 4 before. imp_share: imports' share of the last 4
+    weeks; imp_yoy: import volume against a year earlier (log). Seasonal swings cancel out of the yearly ratios."""
+    by = ["commodity_id"]
+    dom = _cov_by_item(cov, "MOVE_DOM", commodities)[by + ["obs_date", "value"]].rename(columns={"value": "dom"})
+    imp = _cov_by_item(cov, "MOVE_IMP", commodities)[by + ["obs_date", "value"]].rename(columns={"value": "imp"})
+    cols = MOVEMENT_FEATURES + IMPORT_FEATURES
+    if dom.empty and imp.empty:
+        for c in cols:
+            df[c] = np.nan
+        return df
+    w = dom.merge(imp, on=by + ["obs_date"], how="outer")
+    # a complete weekly grid per item, so a week with no shipments counts as 0 and shifts are exact weeks
+    grid = [pd.DataFrame({"commodity_id": cid, "obs_date": pd.date_range(g.obs_date.min(), g.obs_date.max(), freq="7D")})
+            for cid, g in w.groupby("commodity_id")]
+    w = pd.concat(grid).merge(w, on=by + ["obs_date"], how="left").fillna({"dom": 0.0, "imp": 0.0})
+    w = w.sort_values("obs_date")
+    g = w.groupby(by)
+    w["tot4"] = g.dom.transform(lambda s: s.rolling(4).sum()) + g.imp.transform(lambda s: s.rolling(4).sum())
+    w["imp4"] = g.imp.transform(lambda s: s.rolling(4).sum())
+    g = w.groupby(by)
+    eps = 0.05
+    w["move_yoy"] = np.log((w.tot4 + eps) / (g.tot4.shift(52) + eps))
+    w["move_trend"] = np.log((w.tot4 + eps) / (g.tot4.shift(4) + eps))
+    w["imp_share"] = w.imp4 / w.tot4.where(w.tot4 > 0)
+    w["imp_yoy"] = np.log((w.imp4 + eps) / (g.imp4.shift(52) + eps))
+    w["obs_date"] = w.obs_date + pd.Timedelta(days=1)   # the daily reports for a week are out by Monday
+    return _asof(df, w[by + ["obs_date"] + cols], "target_date", by, cols, 21)
+
+
+def _peso_features(df: pd.DataFrame, cov: pd.DataFrame) -> pd.DataFrame:
+    """Pesos per dollar: log change since the anchor month and over the last year (positive = weaker peso)."""
+    fx = cov[cov.series_code == "FX_MXN"][["obs_date", "value"]].sort_values("obs_date")
+    if fx.empty:
+        for c in PESO_FEATURES:
+            df[c] = np.nan
+        return df
+    fx = fx.assign(lfx=np.log(fx.value), key=0)
+    df = df.assign(key=0, _fx_date=df.target_date, _fx_am=df.anchor_date + pd.Timedelta(days=16),
+                   _fx_ly=df.target_date - pd.Timedelta(days=365))
+    for col, name in (("_fx_date", "_now"), ("_fx_am", "_anc"), ("_fx_ly", "_ly")):
+        df = _asof(df, fx[["key", "obs_date", "lfx"]].rename(columns={"lfx": name}), col, ["key"], [name], 10)
+    df["mxn_since_anchor"], df["mxn_yoy"] = df._now - df._anc, df._now - df._ly
+    return df.drop(columns=["key", "_fx_date", "_fx_am", "_fx_ly", "_now", "_anc", "_ly"])
+
+
+def _drought_features(df: pd.DataFrame, cov: pd.DataFrame, commodities: pd.DataFrame) -> pd.DataFrame:
+    """Drought Severity and Coverage Index averaged over the item's growing states (0-500), and its change over
+    the last 8 weeks. Maps are dated Tuesday and published Thursday."""
+    d = cov[cov.series_code.str.startswith("DSCI:")]
+    if d.empty:
+        for c in DROUGHT_FEATURES:
+            df[c] = np.nan
+        return df
+    d = d.assign(state=d.series_code.str.split(":").str[1])
+    slug_to_id = dict(zip(commodities.slug, commodities.commodity_id))
+    link = pd.DataFrame([(slug_to_id[s], st) for s, sts in catalog.DROUGHT_STATES.items() if s in slug_to_id
+                         for st in sts], columns=["commodity_id", "state"])
+    m = d.merge(link, on="state").groupby(["commodity_id", "obs_date"], as_index=False).value.mean()
+    m = m.sort_values("obs_date").rename(columns={"value": "dsci"})
+    m["dsci_chg_8w"] = m.dsci - m.groupby("commodity_id").dsci.shift(8)
+    m["obs_date"] = m.obs_date + pd.Timedelta(days=2)
+    return _asof(df, m, "target_date", ["commodity_id"], DROUGHT_FEATURES, 21)
+
+
 def _cov_yoy(cov: pd.DataFrame, code: str, periods: int, name: str) -> pd.DataFrame:
     s = cov[cov.series_code == code].sort_values("obs_date").copy()
     if s.empty:
@@ -256,6 +392,11 @@ def build_features(rows: pd.DataFrame, frames: dict[str, pd.DataFrame]) -> pd.Da
     df["adv_ratio"] = np.log(df.adv_4w / df.anchor_price)
     df = _wholesale_features(df, prices)
     df = _ppi_features(df, cov, commodities)
+    df = _shipping_features(df, cov, commodities)
+    df = _truck_features(df, cov, commodities)
+    df = _weekly_sum_features(df, cov, commodities)
+    df = _peso_features(df, cov)
+    df = _drought_features(df, cov, commodities)
 
     df["cpi_date"] = df.target_date - CPI_PUBLICATION_LAG
     df = _asof(df, _cov_yoy(cov, "CPI_FV", 12, "cpi_fv_yoy"), "cpi_date", ["region_code"], ["cpi_fv_yoy"], 70)
