@@ -30,7 +30,9 @@ for g in new:
     sets[f"kept+{g}"] = kept + F.OPTIONAL_GROUPS[g]
 sets["kept+all new"] = kept + [c for g in new for c in F.OPTIONAL_GROUPS[g]]
 sets["base+shipping (no wholesale)"] = F.BASE_FEATURES + F.SHIPPING_FEATURES
-res = backtest(df, sets, folds=4, seeds=3)
+sets["kept+shipping+movement"] = kept + F.SHIPPING_FEATURES + F.MOVEMENT_FEATURES
+sets["kept+shipping+imports"] = kept + F.SHIPPING_FEATURES + F.IMPORT_FEATURES
+res = backtest(df, sets, folds=5, seeds=5)
 print(res.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 print("\n== Mean over test years")
 print(res.groupby("features", sort=False)[["mape_p50", "mape_naive", "pinball", "coverage_raw"]].mean()
