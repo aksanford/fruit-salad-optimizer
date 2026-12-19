@@ -484,8 +484,7 @@ function refCell(it) {
   const label = `<span class="reflabel">${esc(state.ref.name)}:</span> `;
   if (p == null) return `${label}<span class="sub" style="display:inline">no price</span>`;
   return `${label}<b>${money(p)}</b> ${a ? chip(a.verdict) : ""}${
-    d.promo && d.regular && d.promo < d.regular ? ' <span class="sale">on sale</span>' : ""}${
-    d.description ? `<span class="sub">${esc(d.description)}${d.size ? " · " + esc(d.size) : ""}</span>` : ""}`;
+    d.promo && d.regular && d.promo < d.regular ? ' <span class="sale">on sale</span>' : ""}`;
 }
 
 function reportsCell(it) {
