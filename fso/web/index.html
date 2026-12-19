@@ -159,7 +159,6 @@
       <label class="field">Compare with
         <select id="store"><option value="">No comparison store</option></select>
       </label>
-      <label class="check"><input type="checkbox" id="fruitOnly"> Fruit only</label>
       <button id="clear" type="button">Clear my prices</button>
       <button id="useRef" type="button" hidden>I'm shopping here</button>
     </div>
@@ -168,7 +167,7 @@
   </section>
 
   <section class="card">
-    <h2 id="saladTitle">Your fruit salad: the top 5 buys</h2>
+    <h2 id="saladTitle">Your basket: the top 5 buys</h2>
     <div class="salad" id="salad"></div>
     <p class="note" id="saladNote"></p>
   </section>
@@ -216,7 +215,7 @@
         from great deal (cheapest 10%) to overpriced (dearest 10%).</p>
       <p><b>Vs. usual</b> answers "is this item pricey right now?": today's fair price against the item's usual price for
         this time of year, after inflation.</p>
-      <p><b>Value</b> combines both into one percentile, and the five best values make the fruit salad. An item dearer
+      <p><b>Value</b> combines both into one percentile, and the five best values make your basket. An item dearer
         than three quarters of the comparison is never called a best buy.</p>
     </details>
   </section>
@@ -379,20 +378,17 @@ function scheduleRank() { clearTimeout(timer); timer = setTimeout(rank, 250); }
 
 async function rank() {
   const region = $("region").value;
-  const category = $("fruitOnly").checked ? "fruit" : null;
   const known = new Set(state.items.map(i => i.commodity));
   const prices = Object.fromEntries(Object.entries(state.prices).filter(([k, v]) => known.has(k) && v > 0));
   try {
     if (Object.keys(prices).length) {
-      // rank every priced item (so the table gets verdicts), then apply the fruit filter for the salad
+      // rank every priced item (so the table gets verdicts); the top 5 go in the basket
       const all = await api("/best-buys", { method: "POST", headers: { "Content-Type": "application/json" },
                                            body: JSON.stringify({ prices, region, top: 99 }) });
-      const salad = category ? await api("/best-buys", { method: "POST", headers: { "Content-Type": "application/json" },
-                                                        body: JSON.stringify({ prices, region, top: 5, category }) })
-                             : { ...all, best_buys: all.best_buys.slice(0, 5) };
+      const salad = { ...all, best_buys: all.best_buys.slice(0, 5) };
       state.ranked = { all, salad, withPrices: true };
     } else {
-      const salad = await api(`/best-buys?region=${region}&top=5` + (category ? "&category=" + category : ""));
+      const salad = await api(`/best-buys?region=${region}&top=5`);
       state.ranked = { all: null, salad, withPrices: false };
     }
     showError(null);
@@ -407,12 +403,11 @@ function render() {
 
 function renderSalad() {
   const r = state.ranked;
-  const fruit = $("fruitOnly").checked;
   if (!r) { $("salad").innerHTML = ""; return; }
   const picks = r.salad.best_buys;
   $("saladTitle").textContent = r.withPrices
-    ? `Your ${fruit ? "fruit salad" : "basket"}: the top ${Math.min(5, picks.length) || 5} buys at this store`
-    : `Cheapest right now compared with usual${fruit ? " (fruit)" : ""}`;
+    ? `Your basket: the top ${Math.min(5, picks.length) || 5} buys at this store`
+    : `Cheapest right now compared with usual`;
   $("salad").innerHTML = picks.length ? picks.map((i, n) => r.withPrices ? `
       <div class="pick">
         <div class="rank">#${n + 1}</div>
@@ -500,10 +495,8 @@ document.addEventListener("click", e => {
 
 function buildTable() {
   state.tableDirty = false;
-  const fruitOnly = $("fruitOnly").checked;
   let html = "", cat = null;
   for (const it of state.items) {
-    if (fruitOnly && it.category !== "fruit") continue;
     if (it.category !== cat) {
       cat = it.category;
       html += `<tr class="cat"><td colspan="8">${cat === "fruit" ? "Fruit" : cat === "vegetable" ? "Vegetables" : esc(cat)}</td></tr>`;
@@ -557,7 +550,6 @@ $("region").addEventListener("change", async () => {
 $("store").addEventListener("change", async () => {
   try { await pickStore(); await rank(); } catch (e) { showError(e); }
 });
-$("fruitOnly").addEventListener("change", () => { state.tableDirty = true; localStorage.setItem("fso.fruitOnly", $("fruitOnly").checked ? "1" : ""); rank(); });
 $("clear").addEventListener("click", () => {
   state.prices = {}; state.tableDirty = true; rank();
 });
@@ -599,7 +591,7 @@ $("geo").addEventListener("click", async () => {
 
 (async () => {
   try {
-    $("fruitOnly").checked = localStorage.getItem("fso.fruitOnly") === "1";
+    localStorage.removeItem("fso.fruitOnly");  // setting from the removed "Fruit only" box
     const geoOk = setupGeo();
     $("zip").value = localStorage.getItem("fso.zip") || "";
     $("shareStore").value = localStorage.getItem("fso.shareStore") || "";
