@@ -82,7 +82,7 @@ def test_supply_features_use_only_data_published_before_the_target():
 def test_rise_warning_on_a_big_four_week_shipping_point_jump_only_when_recent():
     from fso import rise_watch as RW
     weeks = pd.date_range("2026-10-04", periods=10, freq="7D")       # Sundays to 2026-12-06
-    jump = np.where(weeks >= pd.Timestamp("2026-11-22"), 13.0, 10.0)  # +30% in the last 3 weeks
+    jump = np.where(weeks >= pd.Timestamp("2026-11-22"), 16.0, 10.0)  # +60% in the last 3 weeks
     sp = pd.concat([
         pd.DataFrame({"series_code": "SP:strawberries:a", "obs_date": weeks, "value": jump}),
         pd.DataFrame({"series_code": "SP:strawberries:b", "obs_date": weeks, "value": jump * 2}),
@@ -90,9 +90,25 @@ def test_rise_warning_on_a_big_four_week_shipping_point_jump_only_when_recent():
         pd.DataFrame({"series_code": "SP:tomatoes_field:a", "obs_date": weeks, "value": 20.0}),
     ])
     out = RW.changes(sp, date(2026, 12, 10))
-    assert out["strawberries"]["warning"] and out["strawberries"]["shipping_point_change_pct"] == 30.0
+    assert out["strawberries"]["warning"] and out["strawberries"]["shipping_point_change_pct"] == 60.0
     assert out["strawberries"]["as_of"] == "2026-12-06"
     # lemons rose as much, but big retail jumps almost never follow for them: no warning
-    assert not out["lemons"]["warning"] and out["lemons"]["shipping_point_change_pct"] == 30.0
+    assert not out["lemons"]["warning"] and out["lemons"]["shipping_point_change_pct"] == 60.0
     assert not out["tomatoes_field"]["warning"] and out["tomatoes_field"]["shipping_point_change_pct"] == 0
     assert RW.changes(sp, date(2027, 1, 20)) == {}                       # quotes too old: no warning
+    # +30% is below the threshold (+49%): shown as a change, but no warning
+    smaller = sp.assign(value=np.where(sp.value.isin([16.0, 32.0]), sp.value * 13 / 16, sp.value))
+    out = RW.changes(smaller, date(2026, 12, 10))
+    assert not out["strawberries"]["warning"] and out["strawberries"]["shipping_point_change_pct"] == 30.0
+
+
+def test_rise_backtest_counts_alerts_and_jumps():
+    from fso import rise_watch as RW
+    weeks = pd.date_range("2025-11-02", "2026-03-29", freq="7D")
+    # strawberries: shipping point +60% during January -> alert on Feb 1; BLS February +20%
+    v = np.where(weeks >= pd.Timestamp("2026-01-18"), 16.0, 10.0)
+    sp = pd.DataFrame({"series_code": "SP:strawberries:a", "obs_date": weeks, "value": v})
+    months = pd.to_datetime(["2025-12-15", "2026-01-15", "2026-02-15", "2026-03-15"])
+    bls = pd.DataFrame({"slug": "strawberries", "obs_date": months, "price": [3.0, 3.0, 3.6, 3.6]})
+    res = RW.backtest(sp, bls, thresholds=(0.4,)).iloc[0]
+    assert res.alerts == 1 and res.jumps_caught == 1 and res.jumps == 1 and res.then_up_10pct == 1.0

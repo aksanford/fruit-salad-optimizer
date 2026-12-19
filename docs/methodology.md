@@ -155,16 +155,42 @@ shipping-point index had moved over four weeks, ending some number of weeks befo
 | How well it ranks jump months above the rest (AUC, 0.5 = no better than chance) | 0.85 | 0.88 | 0.66 | 0.52 | 0.43 |
 
 Two weeks before mid-month (about the 1st of the month) is the sweet spot, and slightly better than wholesale
-prices at the same point (AUC 0.81). By six weeks ahead there is no signal left. As an alert, "shipping-point
-prices rose 20% or more in four weeks" fired 122 times; the next month's retail price then rose 10% or more 26% of
-the time (against 6% for any month), rose 5% or more half the time, and the alert caught 32 of the 42 jumps it
-could be scored on. So it is a good "prices are likely to go up soon" warning for lettuce, strawberries and
-tomatoes, not a promise. The web page shows it as "Price may increase soon" (`fso/rise_watch.py`, the `price_rise`
-field of `/items`) when an item's shipping-point index rose 20 log points (22%) or more over the 4 weeks to its
-newest week, and that week ended within the last 3 weeks. Only lettuce, strawberries and tomatoes get it: they
-had 41 of the 42 jumps, while oranges, grapefruit and potatoes had none in ten years (lemons one), so for them
-it would be a false alarm. The page doesn't quote the pooled odds, because they differ by item. The analysis used the national index and BLS national prices; advertised (sale) prices
-react much less (correlation 0.16 at a one- to two-week lead).
+prices at the same point (AUC 0.81). By six weeks ahead there is no signal left. The analysis used the national
+index and BLS national prices; advertised (sale) prices react much less (correlation 0.16 at a one- to two-week lead).
+
+The web page turns this into a "Price may increase soon" warning (`fso/rise_watch.py`, the `price_rise` field of
+`/items`). Only lettuce, strawberries and tomatoes get it: they had 41 of the 42 jumps, while oranges, grapefruit
+and potatoes had none in ten years (lemons one), so for them it would be a false alarm. The page doesn't quote
+odds, because they differ by item.
+
+**How big a rise triggers the warning (tuned December 2026).** The first version warned at a 4-week rise of 20 log
+points (+22%). Most of those warnings were false alarms. `fso rise-backtest` replays the warning on the 1st of
+every month, 2017-2026, for the four warned items (388 item-months, 43 of them with a 10%+ jump in the national
+BLS price):
+
+| Warn when shipping-point prices rose this much in 4 weeks | +22% | +28% | +35% | +42% | **+49%** | +65% |
+|---|---|---|---|---|---|---|
+| Warnings | 115 | 99 | 90 | 73 | **66** | 47 |
+| Jumps warned of (of 43) | 31 | 30 | 28 | 26 | **26** | 18 |
+| Store price then rose 10%+ that month | 27% | 30% | 31% | 36% | **39%** | 38% |
+| Store price then rose 5%+ | 48% | 53% | 53% | 59% | **62%** | 64% |
+| Store price then fell | 20% | 18% | 18% | 15% | **14%** | 13% |
+
+*For comparison, in any month the price rose 10% or more 11% of the time, and 5% or more 22% of the time.*
+
+The warning now needs +49% (40 log points). It fires 43% less often, and when it does, the store price goes on to
+rise at least 5% about three times in five, instead of half the time. The cost is 5 of the 31 jumps it used to
+catch. Above +49% it stops getting more precise and misses many more jumps. The result held in both halves of
+the decade: 34% then 43% of warnings were followed by a 10%+ jump (2017-21, 2022-26), against 25% and 29% before.
+
+Combinations were also tried, and none beat the plain higher threshold: requiring wholesale prices to rise too
+(at best 35% followed by a 10% jump, catching 25), requiring the rise to still be going on in the last 2 weeks
+(34%, catching 27), only warning when advertised prices had not moved yet (worse: a sale-price rise means the
+shelf is already moving), comparing the rise with the usual rise for that time of year (worse: seasonal rises
+reach the shelf too), and scaling the rise by each item's usual volatility (about the same as +49%). By item,
+the warning is most reliable for iceberg lettuce and strawberries (about 6 in 10 warnings followed by a 10%
+jump) and weakest for romaine and tomatoes (1 or 2 in 10, though tomatoes then rose 5%+ 6 times in 10), whose
+national prices rarely jump 10% in a month at all (4 and 6 times in ten years).
 
 **Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
 don't predict it. BLS has stopped publishing some series, for example most regional strawberry series in

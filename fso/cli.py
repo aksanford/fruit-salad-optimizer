@@ -55,6 +55,15 @@ def backtest(folds: int = typer.Option(4, help="test years, each scored by a mod
                .to_string(float_format=lambda v: f"{v:.4f}"))
 
 
+@app.command("rise-backtest")
+def rise_backtest():
+    """How the "Price may increase soon" warning would have done at several thresholds (fso/rise_watch.py)."""
+    from fso import rise_watch as RW
+    res = RW.backtest(*RW.load_history())
+    typer.echo(res.to_string(index=False, float_format=lambda v: f"{v:.2f}"))
+    typer.echo(f"\nIn use: {RW.THRESHOLD_LOG} log points")
+
+
 @app.command()
 def predict(day: str = typer.Option(None, help="YYYY-MM-DD, default today")):
     from fso.model import predict as _predict
