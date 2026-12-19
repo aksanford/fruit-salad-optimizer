@@ -100,13 +100,14 @@
     header p { font-size: 14px; }
     main { padding: 8px 10px 28px; gap: 12px; }
     .card { padding: 12px; }
-    .locate { display: grid; grid-template-columns: 1fr 1fr; }
+    /* ZIP, Find and the location pin share one row */
+    .locate { display: grid; grid-template-columns: 1fr auto auto; }
     .locate input { width: 100%; font-size: 16px; padding: 10px; }
-    .locate #geo { grid-column: 1 / -1; }
+    .locate #geo .lbl { display: none; }
     #share .locate input { width: 100% !important; grid-column: 1 / -1; }
     #share .locate button { grid-column: 1 / -1; }
     .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .controls label.field { grid-column: 1 / -1; }
+    .controls label.field { min-width: 0; }  /* Region and Compare with side by side */
     select { width: 100%; min-width: 0; font-size: 16px; padding: 10px; }
     button { padding: 10px 12px; }
     .check { font-size: 16px; }
@@ -123,21 +124,28 @@
     tr[data-c] td { border: 0; padding: 0; text-align: left; }
     td.item { grid-column: 1; }
     td.item .iname { font-weight: 600; }
-    td.shelf { grid-column: 2; grid-row: 1 / span 3; text-align: right; align-self: start; }
-    .shelfverdict .sub { display: none; }  /* no room beside the fair/normal lines on a phone */
-    td.shelf input { width: 104px; font-size: 18px; padding: 10px 8px; }
-    td.fair, td.range { grid-column: 1; font-size: 14px; }
+    /* Card layout. Row 1: name and price box. Row 2: the verdict, full width, right under the box.
+       Row 3: fair price and normal range. Then vs. usual, the comparison store, and the overall value. */
+    td.shelf { display: contents; }
+    td.shelf .pricebox { grid-column: 2; grid-row: 1; }
+    td.shelf input { width: 100px; font-size: 20px; padding: 10px 10px; }
+    .shelfverdict { grid-column: 1 / -1; grid-row: 2; margin: 0; display: flex; align-items: center;
+                    gap: 8px; flex-wrap: wrap; }
+    .shelfverdict:empty { display: none; }
+    .shelfverdict .chip.big { font-size: 16px; padding: 4px 14px; }
+    .shelfverdict .sub { display: inline; font-size: 15px; }
+    .shelfverdict .pctl { display: none; }
+    td.fair, td.range { font-size: 14px; }
+    td.fair { grid-column: 1; grid-row: 3; }
+    td.range { grid-column: 2; grid-row: 3; text-align: right; }
     td.fair::before, td.range::before { content: attr(data-label) " "; color: var(--muted); }
-    td.range { grid-row: 3; }
     td.usual { grid-column: 1 / -1; font-size: 14px; }
     td.ref { grid-column: 1 / -1; font-size: 14px; }
     td.ref .reflabel { display: inline; }
     td.ref .sub { display: inline; margin-left: 4px; }
     td.usual .sub { display: inline; }
     td.range { white-space: nowrap; }
-    /* explicit rows: the shelf box and its verdict span rows 1-3 on the right */
-    td.item { grid-row: 1; } td.fair { grid-row: 2; }
-    td.usual { grid-row: 4; } td.ref { grid-row: 5; }
+    td.item { grid-row: 1; } td.usual { grid-row: 4; } td.ref { grid-row: 5; }
     td.value { grid-column: 1 / -1; grid-row: 6; font-size: 14px; }
     td.value::before { content: "Overall value "; color: var(--muted); }
     tr.priced td.value { border-top: 1px dashed var(--line); padding-top: 8px; }
@@ -159,7 +167,7 @@
       <input id="zip" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="postal-code"
              placeholder="ZIP code" aria-label="ZIP code">
       <button id="zipGo" type="button">Find stores</button>
-      <button id="geo" type="button">📍 Use my location</button>
+      <button id="geo" type="button" aria-label="Use my location">📍<span class="lbl"> Use my location</span></button>
     </div>
     <p class="note" id="locNote"></p>
     <div class="controls">
@@ -441,8 +449,8 @@ function renderSalad() {
 
 function verdictCells(a) {
   return {
-    store: a ? `${chip(a.verdict, "big")}<span class="sub">${pct(a.vs_fair_price_pct)} vs. fair · ${
-                 ordinal(a.store_percentile)} pct of stores</span>` : "",
+    store: a ? `${chip(a.verdict, "big")}<span class="sub">${pct(a.vs_fair_price_pct)} vs. fair<span class="pctl"> · ${
+                 ordinal(a.store_percentile)} pct of stores</span></span>` : "",
     value: a ? chip(a.value_verdict) + (a.advice ? `<div class="advice">${esc(a.advice)}</div>` : "") : "",
   };
 }
