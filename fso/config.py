@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     eia_url: str = "https://api.eia.gov/v2/petroleum/pri/gnd/data/"
     kroger_api_base: str = "https://api.kroger.com/v1"
 
+    # Hosting: when set, the web page and API ask for this password (HTTP Basic, any user name).
+    # Leave empty on your laptop. Set it on a public host so strangers can't post prices or use the Kroger key.
+    app_password: str | None = None
+
     http_timeout: float = 60.0
     history_years: int = 10               # how far back the first backfill goes
     retrain_weekday: str = "sun"          # full retrain weekly; predictions refresh daily

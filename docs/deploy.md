@@ -92,7 +92,32 @@ your local `.env` `DATABASE_URL` at the hosted database, so `fso show` and the A
 - `tests.yml` runs `pytest` on every pull request and on pushes to main, including the end-to-end test against
   a throwaway Postgres (init-db, train, predict, API), which is the same path the daily job takes.
 
-## Not covered
+## Hosting the web page
 
-The API (`fso serve`) still runs only on your laptop. Hosting it (for example on Fly.io or Render, pointed at
-the same `DATABASE_URL`) is a separate step, and is only needed once someone other than you uses the app.
+`render.yaml` puts the web page and API on [Render](https://render.com)'s free plan, so you can open it on your
+phone anywhere. It reads and writes the same Neon database as the daily job, so nothing else moves. The free plan
+needs no credit card. Its catch: after 15 minutes with no visits the app goes to sleep, and the next visit takes
+about a minute to wake it. After that it is quick again.
+
+Because the address is public, set a password (`APP_PASSWORD`). The page then asks for it once per browser (type
+anything as the user name). Without it, anyone who finds the address could post prices or use up your Kroger key.
+
+### Set it up (about 10 minutes)
+
+1. Sign up at https://dashboard.render.com/register with "GitHub", and let Render see the
+   `fruit-salad-optimizer` repository (all repositories, or just this one).
+2. Open https://dashboard.render.com/blueprint/new, pick `aksanford/fruit-salad-optimizer`, give the Blueprint a
+   name (anything), and Render reads `render.yaml`. It asks for four values:
+
+   | Variable | Value |
+   |---|---|
+   | `DATABASE_URL` | the same `postgresql+psycopg://...` value as the GitHub secret (Neon's direct host, no `-pooler`) |
+   | `APP_PASSWORD` | a password you make up for the page |
+   | `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` | the same values as in your `.env` |
+
+3. Click "Deploy Blueprint". The first build takes about 5 minutes. The app's address is at the top of its page
+   in the dashboard, like `https://fruit-salad-optimizer-xxxx.onrender.com`.
+4. Open that address on your phone, enter the password, and use "Add to Home Screen" if you want an app icon.
+
+Every merge to main that changes the app redeploys it by itself. To change a value later, open the service in the
+dashboard and go to Environment. Your laptop keeps working as before (`docker compose up api`, no password).

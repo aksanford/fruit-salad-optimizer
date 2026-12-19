@@ -1,19 +1,53 @@
 """Read-only HTTP API and the web page at /. Run with `uvicorn fso.api:app` (or `fso serve`)."""
+import base64
+import secrets
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from fso import best_buys as BB
 from fso import rise_watch as RW
 from fso import stores as ST
+from fso.config import settings
 from fso.db import tx
 from fso.model import rate_price
 
 app = FastAPI(title="Fruit Salad Optimizer", version="0.4.0")
 WEB = Path(__file__).resolve().parent / "web"
+
+# Paths that never ask for the password: the host's health check, and files a phone fetches without credentials
+# when it adds the page to its home screen.
+OPEN_PATHS = {"/ping", "/manifest.webmanifest", "/icon.svg"}
+
+
+def _password_ok(header: str | None, password: str) -> bool:
+    if not header or not header.lower().startswith("basic "):
+        return False
+    try:
+        _, _, given = base64.b64decode(header[6:]).decode().partition(":")
+    except ValueError:
+        return False
+    return secrets.compare_digest(given.encode(), password.encode())
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    """When APP_PASSWORD is set (on a public host), every page and endpoint asks for it once per browser."""
+    password = settings.app_password
+    if password and request.url.path not in OPEN_PATHS \
+            and not _password_ok(request.headers.get("authorization"), password):
+        return Response("Password required", status_code=401,
+                        headers={"WWW-Authenticate": 'Basic realm="Fruit Salad Optimizer", charset="UTF-8"'})
+    return await call_next(request)
+
+
+@app.get("/ping", include_in_schema=False)
+def ping():
+    """For the host's health check: answers without touching the database, so it doesn't keep Neon awake."""
+    return {"ok": True}
 
 
 @app.get("/", include_in_schema=False)
