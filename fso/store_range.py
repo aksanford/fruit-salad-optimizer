@@ -49,7 +49,7 @@ SINGLE_CHAIN_SOURCES = ("kroger",)
 TARGET_COVERAGE = 0.8
 Z80 = 1.2816                                   # 90th percentile of the standard normal
 WINDOWS_YEARS = (1, 2, 3, None)                # None = all history
-SHRINK_K = (0, 10, 25, 50, 100, 200)           # informative weeks worth as much as the all-items spread
+SHRINK_K = (0, 10, 25, 50, 100, 200, 400, 1000)          # informative weeks worth as much as the all-items spread
 MIN_ROWS = 50                                  # region-weeks needed to fit a commodity on its own
 C_GRID = np.unique(np.round(np.exp(np.linspace(0, np.log(100), 25)), 1))  # stores per independent price, 1..100
 _X = np.linspace(-8, 8, 1601)
