@@ -148,17 +148,17 @@ def train() -> int:
     bundle.band_scale = metrics.get("band_scale", 1.0)
     metrics["train_rows"] = len(df)
     spreads = SR.ad_spreads(frames["prices"])
-    years, metrics["store_spread_holdout"] = SR.choose_window(spreads)
+    years, shrink_k, metrics["store_spread_holdout"] = SR.choose_window(spreads)
     shelf = _shelf_with_predictions(frames, bundle)
     # Kroger is one chain, so its prices check the range but do not rescale it (methodology.md, section 4, step 5)
     is_chain = shelf.source.isin(SR.SINGLE_CHAIN_SOURCES)
-    bundle.store = SR.calibrate(shelf[~is_chain], SR.estimate(spreads, years))
+    bundle.store = SR.calibrate(shelf[~is_chain], SR.estimate(spreads, years, shrink_k=shrink_k))
     bundle.store.chain_check = SR.chain_check(shelf[is_chain], bundle.store, slug_of)
     bundle.seasonal = SE.choose_window(_real_prices(frames))
     metrics["vs_usual"] = bundle.seasonal.report
     bundle.region_scale = RS.fit(frames["prices"])
     metrics["region_scaling"] = bundle.region_scale.report
-    metrics["store_spread"] = {"window_years": years or "all", "pooled_down": round(bundle.store.pooled[0], 4),
+    metrics["store_spread"] = {"window_years": years or "all", "shrink_k": shrink_k, "pooled_down": round(bundle.store.pooled[0], 4),
                                "pooled_up": round(bundle.store.pooled[1], 4),
                                "by_commodity": {slug_of.get(c, c): {"down": round(d, 4), "up": round(u, 4),
                                                                     **bundle.store.fit.get(c, {})}

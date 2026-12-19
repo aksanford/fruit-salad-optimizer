@@ -112,8 +112,7 @@ def check(commodity: str, price: float = Query(gt=0), region: str = "US"):
     if not row:
         raise HTTPException(404, f"no current prediction for {commodity} (see `fso diagnose` for data gaps)")
     p10, p50, p90 = row["p10"], row["p50"], row["p90"]
-    low = row["store_low"] if row["store_low"] is not None else p10
-    high = row["store_high"] if row["store_high"] is not None else p90
+    low, high = BB.normal_range(row)
     return {"commodity": commodity, "unit": row["unit"], "region": row["region_code"], "as_of": row["target_date"],
             "based_on_bls_month": row["anchor_date"], "your_price": price, "fair_price": p50,
             "normal_range": [low, high], "fair_price_uncertainty": [p10, p90], **rate_price(price, low, p50, high),
@@ -151,8 +150,7 @@ def items(region: str = "US"):
     out = []
     rise = RW.signals()
     for row in BB.latest_rows(region).values():
-        low = row["store_low"] if row.get("store_low") is not None else row["p10"]
-        high = row["store_high"] if row.get("store_high") is not None else row["p90"]
+        low, high = BB.normal_range(row)
         out.append({**BB.assess(row, None), "normal_range": [round(low, 2), round(high, 2)],
                     "as_of": row["target_date"], "based_on_bls_month": row["anchor_date"],
                     "price_rise": rise.get(row["commodity"])})
