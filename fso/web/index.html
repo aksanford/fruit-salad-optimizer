@@ -147,9 +147,9 @@
     td.range { white-space: nowrap; }
     td.item { grid-row: 1; } td.usual { grid-row: 4; } td.ref { grid-row: 5; }
     td.value { grid-column: 1 / -1; grid-row: 6; font-size: 14px; }
-    td.value::before { content: "Overall value "; color: var(--muted); }
+    td.value:has(.chip)::before { content: "Overall value "; color: var(--muted); }
     tr.priced td.value { border-top: 1px dashed var(--line); padding-top: 8px; }
-    tr[data-c]:not(.priced) td.value { display: none; }
+    tr[data-c]:not(.priced) td.value, td.value:empty { display: none; }
     .table-wrap { overflow: visible; }
   }
   footer { max-width: 1100px; margin: 0 auto; padding: 0 20px 30px; color: var(--muted); font-size: 12px; }
@@ -175,7 +175,7 @@
         <select id="region"></select>
       </label>
       <label class="field">Compare with
-        <select id="store"><option value="">No comparison store</option></select>
+        <select id="store"><option value="">None</option></select>
       </label>
       <button id="clear" type="button">Clear my prices</button>
       <button id="useRef" type="button" hidden>I'm shopping here</button>
@@ -232,7 +232,8 @@
         from great deal (cheapest 10%) to overpriced (dearest 10%).</p>
       <p><b>Vs. usual</b> answers "is this item pricey right now?": today's fair price against the item's usual price for
         this time of year, after inflation.</p>
-      <p><b>Value</b> combines both into one percentile, and the five best values make your basket. An item dearer
+      <p><b>Value</b> combines both into one percentile, and the five best values make your basket. Next to a price,
+        it shows only when it differs from the store verdict. An item dearer
         than three quarters of the comparison is never called a best buy.</p>
     </details>
   </section>
@@ -252,8 +253,9 @@ const state = { items: [], prices: {}, ranked: null, ref: null, refAssess: {}, t
 const money = v => v == null ? "" : "$" + Number(v).toFixed(2);
 const unit = u => UNIT[u] || u;
 const pct = v => (v > 0 ? "+" : "") + v.toFixed(0) + "%";
-const ordinal = n => n < 1 ? "under 1st" : n > 99 ? "over 99th" :
-  n + ((n % 100 >= 10 && n % 100 <= 20) ? "th" : ({1: "st", 2: "nd", 3: "rd"}[n % 10] || "th"));
+// where a price sits among stores, in plain words (p = percent of stores that charge less)
+const storeRank = p => p < 1 ? "cheaper than almost every store" : p > 99 ? "pricier than almost every store"
+  : p < 50 ? `cheaper than ${100 - Math.round(p)}% of stores` : `pricier than ${Math.round(p)}% of stores`;
 const chip = (v, size = "") => v ? `<span class="chip t${TIER[v] ?? 2} ${size}">${v}</span>` : "";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 
@@ -289,7 +291,7 @@ async function loadStores() {
     s.distance_miles != null ? " · " + s.distance_miles + " mi" : ""}</option>`;
   const rest = list.filter(s => !nearIds.has(s.id));
   const keep = $("store").value;
-  $("store").innerHTML = `<option value="">No comparison store</option>` +
+  $("store").innerHTML = `<option value="">None</option>` +
     (near.length ? `<optgroup label="Near you">${near.map(nearOpt).join("")}</optgroup>` : "") +
     (rest.length ? (near.length ? `<optgroup label="Other stores with recent prices">${rest.map(opt).join("")}</optgroup>`
                                 : rest.map(opt).join("")) : "");
@@ -430,7 +432,7 @@ function renderSalad() {
         <div class="rank">#${n + 1}</div>
         <div class="name">${esc(i.name)}</div>
         <div class="price">${money(i.your_price)} <span class="unit">/ ${unit(i.unit)}</span> ${chip(i.value_verdict)}</div>
-        <div class="why">Store: ${i.verdict} (${ordinal(i.store_percentile)} pct)${
+        <div class="why">Store: ${i.verdict}, ${storeRank(i.store_percentile)}${
           i.vs_usual_price_pct != null ? `<br>${pct(i.vs_usual_price_pct)} vs. usual price` : ""}</div>
       </div>` : `
       <div class="pick">
@@ -450,8 +452,10 @@ function renderSalad() {
 function verdictCells(a) {
   return {
     store: a ? `${chip(a.verdict, "big")}<span class="sub">${pct(a.vs_fair_price_pct)} vs. fair<span class="pctl"> · ${
-                 ordinal(a.store_percentile)} pct of stores</span></span>` : "",
-    value: a ? chip(a.value_verdict) + (a.advice ? `<div class="advice">${esc(a.advice)}</div>` : "") : "",
+                 storeRank(a.store_percentile)}</span></span>` : "",
+    // overall value only when it says something the store verdict doesn't; advice always shows
+    value: a ? ((TIER[a.value_verdict] ?? 2) !== (TIER[a.verdict] ?? 2) ? chip(a.value_verdict) : "") +
+               (a.advice ? `<div class="advice">${esc(a.advice)}</div>` : "") : "",
   };
 }
 
