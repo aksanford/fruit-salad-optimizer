@@ -83,6 +83,11 @@ your local `.env` `DATABASE_URL` at the hosted database, so `fso show` and the A
   no prediction for today. The other sources still run first, as in the worker, and the health report still
   goes on the summary page. A one-off failure (a government API down for an hour) usually fixes itself on the
   next run.
+- Each run also scores the stored predictions against any BLS month that has just been published (see
+  docs/methodology.md, section 3b). When a newly scored month shows the model drifting, `--strict` fails that run
+  with "accuracy drift: ..." so GitHub emails you. It warns once per month, on the day the BLS price lands.
+- On Sundays (and whenever you start a run with "Retrain the model" ticked) the last 12 months are replayed for
+  the accuracy page, about a minute. The summary page shows `fso accuracy`.
 - After each run, `fso prune --keep-models 4` drops the saved model file (about 2 MB) from all but the 4 newest
   models, so the free 0.5 GB doesn't fill up. Their metrics and the predictions they made are kept.
 - GitHub turns off scheduled workflows in a public repository after 60 days without a commit. The Sunday run

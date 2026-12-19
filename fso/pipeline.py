@@ -5,7 +5,7 @@ from datetime import date
 
 from sqlalchemy import text
 
-from fso import model
+from fso import accuracy, model
 from fso.db import tx
 from fso.ingest import ams, bls, eia, kroger, macro, supply, terminal, weather
 from fso.ingest.base import run_source
@@ -61,6 +61,17 @@ def _failed_sources(after_id: int) -> list[str]:
                                  {"i": after_id}).scalars())
 
 
+def _score_accuracy() -> tuple[list, list[str]]:
+    """Score stored predictions against any BLS month that just came out. Drift is reported only for months
+    scored for the first time, so a bad month warns once, on the day its BLS price lands."""
+    try:
+        new = accuracy.score_live()
+        return new, (accuracy.drift(accuracy.load(), accuracy.expected_error(), new) if new else [])
+    except Exception:  # never let scoring stop the predictions that were already written
+        log.exception("accuracy scoring failed")
+        return [], []
+
+
 def daily(force_retrain: bool = False) -> dict:
     """The job the scheduler runs. Retrains when asked or when no model exists yet. The result lists the sources
     that failed (not the ones skipped for lack of a key), so `fso daily --strict` can fail the GitHub Actions run."""
@@ -79,7 +90,9 @@ def daily(force_retrain: bool = False) -> dict:
     n = 0
     if changed or retrained or not _has_prediction_for(today):
         n = model.predict(today)
+    scored, drift = _score_accuracy()
     result = {"rows_changed": changed, "retrained_model_run": retrained, "predictions_written": n,
-              "failed_sources": failed, "has_predictions_today": _has_prediction_for(today)}
+              "failed_sources": failed, "has_predictions_today": _has_prediction_for(today),
+              "newly_scored_months": scored, "accuracy_drift": drift}
     log.info("daily run: %s", result)
     return result

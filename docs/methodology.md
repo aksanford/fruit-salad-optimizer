@@ -220,6 +220,40 @@ This band is narrow, often ±1% to ±3%. That is correct for what it measures, w
 it is the wrong yardstick for one store's price, and that is why version 0.1 called bananas at $0.69
 "overpriced" when the fair price was $0.65.
 
+## 3b. Accuracy over time
+
+The checks above run once, when the model is trained. To see whether the fair price stays right as months go by,
+the app keeps score (`fso/accuracy.py`, `fso accuracy`, the `/accuracy` endpoint, and "How accurate is this?" on
+the web page).
+
+**Live scores.** Every daily prediction is stored. When BLS publishes a month, that month's daily fair prices
+(and bands) for each item and region are averaged, because the BLS figure is a monthly average too, and compared
+with it. Only predictions made before that month's BLS price was known count. Regions shown with a scaled national
+price have no BLS price of their own, so they aren't scored. Three numbers per month:
+
+- **Off by:** mean `|fair price - BLS| / BLS`.
+- **Last month's price off by:** the same for last month's BLS price, the forecast you'd make with no model.
+  If the model can't beat it, it isn't adding anything.
+- **In range:** how often the BLS price landed inside p10-p90. It should be about 80%.
+
+**Replayed scores.** Live scores take a while to build up: the first is for the first full month the app ran,
+and it arrives about two weeks after that month ends. So after each retrain the last 12 months are also
+*replayed*: for each month, a model trained only on data from before it predicts it from the inputs it would
+have had in mid-month, and its band width is calibrated on the 6 months before the replay. They show how the
+model would have done, not what the app showed, and are labelled that way. Live predictions early in a month
+are sometimes anchored two months back (before the last BLS release), so live scores can run a little worse than
+replayed ones.
+
+**Drift.** Each newly scored live month is checked. A warning goes up when:
+
+- the error is more than 1.5 times what the model's own holdout test expects (`mape_p50`), or
+- the model did worse than last month's BLS price, or
+- over the last 3 months, the BLS price landed inside the band less than 60% of the time, or
+- an item and region did worse than last month's BLS price 3 months running.
+
+The warning shows on the web page and fails that day's `fso daily --strict` run, so GitHub emails you. A drift
+warning usually means it's time to retrain or to look at a source that changed (`fso diagnose`).
+
 ## 4. The normal range for one store
 
 **Source.** USDA's weekly National Retail Report (AMS report 3324). USDA reads the ads and digital
