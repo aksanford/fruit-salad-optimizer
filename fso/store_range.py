@@ -111,39 +111,52 @@ def _window(s: pd.DataFrame, end: pd.Timestamp, years: int | None) -> pd.DataFra
     return s if years is None else s[s.obs_date > end - pd.DateOffset(years=years)]
 
 
-def estimate(spreads: pd.DataFrame, years: int | None = None, end: pd.Timestamp | None = None,
-             shrink_k: int = 0) -> StoreSpread:
+def _share_down(g: pd.DataFrame) -> float:
+    md, mu = g.down.median(), g.up.median()
+    return md / (md + mu) if md + mu > 0 else 0.5
+
+
+def _fits(spreads: pd.DataFrame, years: int | None, end: pd.Timestamp | None) -> dict | None:
+    """The slow part of `estimate`, which does not depend on the pooling strength: the all-items fit and each
+    item's own fit, for one window."""
     if spreads.empty:
-        return StoreSpread()
+        return None
     end = end if end is not None else spreads.obs_date.max()
     s = _window(spreads, end, years)
-    out = StoreSpread(window_years=years, shrink_k=shrink_k)
     if len(s) < MIN_ROWS:
-        return out
+        return None
+    items = {}
+    for cid, g in s.groupby("commodity_id"):
+        if len(g) >= MIN_ROWS:
+            sigma, c = fit_sigma(g.gap.to_numpy(), g.n.to_numpy())
+            items[int(cid)] = {"sigma": sigma, "c": c, "share": _share_down(g), "rows": int(len(g)),
+                               "informative": int((g.gap > 0).sum())}   # weeks with at least two different prices
+    return {"sigma": fit_sigma(s.gap.to_numpy(), s.n.to_numpy())[0], "share": _share_down(s), "items": items}
 
-    def share_down(g: pd.DataFrame) -> float:
-        md, mu = g.down.median(), g.up.median()
-        return md / (md + mu) if md + mu > 0 else 0.5
+
+def _assemble(fits: dict | None, years: int | None, shrink_k: int) -> StoreSpread:
+    out = StoreSpread(window_years=years, shrink_k=shrink_k)
+    if fits is None:
+        return out
 
     def halves(sigma: float, share: float) -> tuple[float, float]:
         width = 2 * Z80 * sigma
         return float(width * share), float(width * (1 - share))
 
-    sigma_all, _ = fit_sigma(s.gap.to_numpy(), s.n.to_numpy())
-    share_all = share_down(s)
-    out.pooled = halves(sigma_all, share_all)
-    for cid, g in s.groupby("commodity_id"):
-        if len(g) < MIN_ROWS:
-            continue
-        sigma_own, c = fit_sigma(g.gap.to_numpy(), g.n.to_numpy())
-        k = int((g.gap > 0).sum())                       # weeks with at least two different prices
+    out.pooled = halves(fits["sigma"], fits["share"])
+    for cid, f in fits["items"].items():
+        k = f["informative"]
         w = k / (k + shrink_k) if k + shrink_k > 0 else 1.0
-        sigma = w * sigma_own + (1 - w) * sigma_all
-        share = w * share_down(g) + (1 - w) * share_all
-        out.by_commodity[int(cid)] = halves(sigma, share)
-        out.fit[int(cid)] = {"sigma": round(sigma, 4), "sigma_own": round(sigma_own, 4), "stores_per_price": c,
-                             "rows": int(len(g)), "informative_rows": k, "own_weight": round(w, 3)}
+        sigma = w * f["sigma"] + (1 - w) * fits["sigma"]
+        out.by_commodity[cid] = halves(sigma, w * f["share"] + (1 - w) * fits["share"])
+        out.fit[cid] = {"sigma": round(sigma, 4), "sigma_own": round(f["sigma"], 4), "stores_per_price": f["c"],
+                        "rows": f["rows"], "informative_rows": k, "own_weight": round(w, 3)}
     return out
+
+
+def estimate(spreads: pd.DataFrame, years: int | None = None, end: pd.Timestamp | None = None,
+             shrink_k: int = 0) -> StoreSpread:
+    return _assemble(_fits(spreads, years, end), years, shrink_k)
 
 
 def _score(est: StoreSpread, test: pd.DataFrame) -> dict:
@@ -174,8 +187,9 @@ def choose_window(spreads: pd.DataFrame) -> tuple[int | None, int, dict]:
         return None, 0, {"note": "need 2+ years of AMS ranges for a holdout check"}
     scores = {}
     for y in WINDOWS_YEARS:
+        fits = _fits(spreads, y, cutoff)                 # fitted once, reused for every pooling strength
         for k in SHRINK_K:
-            sc = _score(estimate(spreads, y, cutoff, k), test)
+            sc = _score(_assemble(fits, y, k), test)
             scores[("all" if y is None else f"{y}y", k)] = sc
     (best_w, best_k) = min(scores, key=lambda key: scores[key]["error"])
     plain = lambda v: {kk: vv for kk, vv in v.items() if kk != "error"}
