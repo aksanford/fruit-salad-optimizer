@@ -258,13 +258,44 @@ of the data.
 | Lemons | 20.5% | 10 |
 | Strawberries | 19.6% | 22 |
 
+**Step 1b: let thin items borrow from the others.** A week where only one chain advertised an item has a
+lowest price equal to its highest. That says nothing about how far stores spread; it only says one ad ran. For
+romaine lettuce that is 4 weeks in 5, and in December 2026 its own fit came out at σ = 0, which made romaine's
+normal range just the fair-price uncertainty ($3.14–$3.96): a store 6% above average was called "above average"
+and one 11% above "overpriced". Every item is therefore pulled toward the spread of all items together, more
+strongly the less it has to go on:
+
+```
+σ = (k × σ_item + K × σ_all) / (k + K)        k = the item's weeks with two or more different prices
+```
+
+The same is done for the below/above split. K, how much the all-items spread counts, is chosen by the same
+holdout test as the window (step 3), from 0 (no pooling) to 1,000. *December 2026, 1-year window:* K = 400 had
+the smallest holdout error (0.2711 vs 0.2754 with no pooling; 1,000 was worse again at 0.2714). The gain on the
+holdout is small, so this mainly protects thin items from a σ near zero rather than reshaping the others:
+
+| Item | Weeks with 2+ prices | σ own | σ used |
+|---|---|---|---|
+| Romaine | 24 of 99 | 0.0% | 18.6% |
+| Grapefruit | 58 of 137 | 15.0% | 19.2% |
+| Field tomatoes | 97 of 227 | 13.4% | 18.5% |
+| Bananas | 110 of 222 | 11.7% | 18.0% |
+| Potatoes, white | 291 of 385 | 19.8% | 19.8% |
+| Lemons | 202 of 286 | 20.6% | 20.1% |
+
+As a check, Kroger's shelf prices (662 prices, 46 stores; one chain, so they check but never set the range)
+fall inside the range 87% of the time with pooling, against 80.5% without. Kroger's loose bananas were below the
+range 38% of the time before and 13% after. For comparison, a large study of US grocery scanner data found that
+the same product's price differs across stores in one market and quarter with a standard deviation of about 19%
+of its mean (Kaplan and Menzio, "The Morphology of Price Dispersion", International Economic Review, 2015).
+
 **Step 2: turn σ into an 80% range.** If store prices spread out like a bell curve, 80% of stores are
 within ±1.28 σ of the average (1.28 is the 90th percentile of the standard normal distribution). Store
 prices are lopsided, though: sales pull prices further below the average than prices rise above it. So
 the total width (2 × 1.28 σ) is split between below and above the average in the same proportion as the
 typical gap from the average to the cheapest ad versus to the dearest ad.
 
-**Step 3: choose how much history to learn from, by testing.** Spreads change over time. The app fits
+**Step 3: choose how much history (and pooling) to learn from, by testing.** Spreads change over time. The app fits
 σ and *c* using 1, 2 or 3 years of history, or all of it, ending a year before the newest data. It then
 measures how well each version predicts the gaps actually seen in that last year, and uses the window
 that predicted best. In the first real run, the 1-year window predicted best: its typical predicted gap was within
@@ -278,6 +309,12 @@ their sizes add as squares (the same rule as for adding independent errors):
 store_low  = fair price * exp( - sqrt(below^2 + log(p50/p10)^2) )
 store_high = fair price * exp( + sqrt(above^2 + log(p90/p50)^2) )
 ```
+
+**Rows without a store range.** A prediction always carries a store range; the narrow p10–p90 band is never
+shown as the normal range. If a regional row has none (for example a row from before the store range existed),
+it borrows the national row's range as a ratio to the fair price, since stores spread about the same in every
+region. With no national range either, the all-items spread is combined with the row's own band as in step 4.
+`/items` and the best-buys answers then carry `store_range_from` ("US" or "all items").
 
 *Result in the first real run (December 2026):* the fair price for bananas (US) is $0.65/lb, with a normal range of $0.55 to $0.80. So
 $0.69 is now "typical" rather than "overpriced". In the Northeast the fair price is $0.68 and the range is
