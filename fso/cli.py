@@ -101,9 +101,11 @@ def worker():
 
 
 @app.command()
-def serve(host: str = "0.0.0.0", port: int = 8000):
+def serve(host: str = "0.0.0.0",
+          port: int = typer.Option(8000, envvar="PORT", help="hosts such as Render set PORT")):
+    """Run the web page and API."""
     import uvicorn
-    uvicorn.run("fso.api:app", host=host, port=port)
+    uvicorn.run("fso.api:app", host=host, port=port, proxy_headers=True, forwarded_allow_ips="*")
 
 
 @app.command("seed-demo")

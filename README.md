@@ -69,6 +69,9 @@ Potatoes, white        $ 0.94/lb    normal $0.72-$1.14   -5.3% vs usual (cheaper
 `.github/workflows/daily.yml` runs the daily job on GitHub Actions against a hosted Postgres (Neon or Supabase),
 so it doesn't depend on your laptop being on. It skips itself until set up: see [docs/deploy.md](docs/deploy.md).
 
+`render.yaml` hosts the web page on Render's free plan, behind a password, so it works on your phone away from
+home. Setup steps are in the same file, under "Hosting the web page".
+
 ## Data sources
 
 | Source | What | Frequency | Key | Status in code |
