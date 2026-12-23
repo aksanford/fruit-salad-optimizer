@@ -17,6 +17,13 @@ CPI_PUBLICATION_LAG = pd.Timedelta(days=30)
 # anchors 1-3 months back. Anything older than this is a gap (seasonal item off the shelf, or a series BLS
 # discontinued) and is not used as an anchor: predicting from a 2017 price is worse than predicting nothing.
 MAX_ANCHOR_AGE_DAYS = 100
+# When BLS skips an item for a few months (too few stores stocked it), its last price is still the best starting
+# point there is. Up to this age it is used for predictions, never for training, with a wider range (`gap_sigma`),
+# and the app labels it "older data".
+MAX_OLD_ANCHOR_AGE_DAYS = 180
+# How much history one day's prediction needs (`load_recent_frames`). The as-of joins look back at most 180 days
+# to the anchor month plus a few weekly quotes before it; the yearly ratios need a year and a bit.
+RECENT_DAYS = {"wholesale": 365, "SP:": 365, "WX_": 100, "other": 800}
 # The inputs the model was trained on before wholesale prices were ingested (`wholesale_trend` was always empty).
 # Models saved before v0.4 have no feature list of their own and use this one.
 LEGACY_FEATURES = [
@@ -60,6 +67,50 @@ def load_frames() -> dict[str, pd.DataFrame]:
                           conn, parse_dates=["obs_date"])
         commodities = pd.read_sql(text("SELECT id AS commodity_id, slug FROM commodity WHERE slug = ANY(:slugs)"),
                                   conn, params={"slugs": slugs})
+    return {"prices": prices, "cov": cov, "commodities": commodities}
+
+
+def load_recent_frames(target: pd.Timestamp, ad_weeks: int = 52) -> dict[str, pd.DataFrame]:
+    """The part of `load_frames` that predicting for `target` uses: every BLS price (a few thousand rows), and
+    only recent wholesale, advertised, shipping-point and weather rows. The full history is about 90 MB, and the
+    hosted database allows 5 GB of downloads a month, so only training loads it.
+
+    ad_weeks: the longest window of ads needed (region_scale's window). Ads are limited in the database to each
+    item's most common conventional pack over all history, the same choice `reference_packs` makes."""
+    ago = lambda days: (target - pd.Timedelta(days=days)).date()
+    params = {"slugs": list(catalog.COMMODITY_BY_SLUG), "whl": ago(RECENT_DAYS["wholesale"]),
+              "ads": ago(max(365, 7 * ad_weeks + 60)), "sp": ago(RECENT_DAYS["SP:"]), "wx": ago(RECENT_DAYS["WX_"]),
+              "other": ago(RECENT_DAYS["other"])}
+    with tx() as conn:
+        prices = pd.read_sql(text(r"""
+            WITH packs AS (
+                SELECT commodity_id, regexp_replace(variant, '^.*\|', '') AS pack, count(*) AS n
+                FROM price_observation
+                WHERE price_type = 'retail_advertised' AND NOT starts_with(variant, 'organic')
+                GROUP BY 1, 2),
+            ref AS (
+                SELECT DISTINCT ON (commodity_id) commodity_id, pack FROM packs
+                ORDER BY commodity_id, n DESC, pack COLLATE "C")
+            SELECT po.source, po.price_type, po.commodity_id, po.region_code, po.obs_date, po.variant,
+                   po.price::float AS price, r.parent_code
+            FROM price_observation po JOIN commodity c ON c.id = po.commodity_id JOIN region r ON r.code = po.region_code
+            LEFT JOIN ref ON ref.commodity_id = po.commodity_id
+            WHERE c.slug = ANY(:slugs) AND (
+                po.price_type = 'retail_avg'
+                OR (po.price_type = 'wholesale' AND po.obs_date >= :whl)
+                OR (po.price_type = 'retail_advertised' AND po.obs_date >= :ads
+                    AND NOT starts_with(po.variant, 'organic')
+                    AND regexp_replace(po.variant, '^.*\|', '') = ref.pack))
+        """), conn, params={k: params[k] for k in ("slugs", "whl", "ads")}, parse_dates=["obs_date"])
+        cov = pd.read_sql(text("""
+            SELECT series_code, region_code, obs_date, value FROM covariate_observation
+            WHERE CASE WHEN series_code LIKE 'CPI%' OR series_code = 'DIESEL' THEN true
+                       WHEN starts_with(series_code, 'SP:') THEN obs_date >= :sp
+                       WHEN starts_with(series_code, 'WX_') THEN obs_date >= :wx
+                       ELSE obs_date >= :other END
+        """), conn, params={k: params[k] for k in ("sp", "wx", "other")}, parse_dates=["obs_date"])
+        commodities = pd.read_sql(text("SELECT id AS commodity_id, slug FROM commodity WHERE slug = ANY(:slugs)"),
+                                  conn, params={"slugs": params["slugs"]})
     return {"prices": prices, "cov": cov, "commodities": commodities}
 
 
@@ -409,7 +460,40 @@ def build_features(rows: pd.DataFrame, frames: dict[str, pd.DataFrame]) -> pd.Da
     return df.sort_values(["commodity_id", "region_code", "target_date"]).reset_index(drop=True)
 
 
-def training_rows(frames: dict[str, pd.DataFrame], max_lag_obs: int = 3) -> pd.DataFrame:
+def gap_sigma(retail: pd.DataFrame, commodity_id: int, gap_days: int) -> float:
+    """Extra uncertainty (log units) of an anchor older than MAX_ANCHOR_AGE_DAYS: how much further the item's BLS
+    prices have drifted over that many months than over the 3 months the model's band already covers. Drift is
+    the spread that holds 80% of past log changes (every region of the item), and never shrinks with the gap."""
+    if gap_days <= MAX_ANCHOR_AGE_DAYS:
+        return 0.0
+    r = retail[retail.commodity_id == commodity_id].assign(m=lambda d: d.obs_date.dt.year * 12 + d.obs_date.dt.month)
+    r = r.assign(lp=np.log(r.price))[["region_code", "m", "lp"]]
+
+    def drift(months: int) -> float:
+        j = r.merge(r.assign(m=r.m + months), on=["region_code", "m"])
+        return float(np.quantile(np.abs(j.lp_x - j.lp_y), 0.8) / 1.2816) if len(j) >= 12 else 0.0
+
+    base = drift(3)
+    worst = max(drift(k) for k in range(3, int(np.ceil(gap_days / 30.4)) + 1))
+    return float(np.sqrt(max(worst ** 2 - base ** 2, 0.0)))
+
+
+def widen_old(df: pd.DataFrame, lr: np.ndarray, retail: pd.DataFrame) -> np.ndarray:
+    """Widen the p10-p90 log ratios of rows with an old anchor by `gap_sigma` (squares add)."""
+    gap = (df.target_date - df.anchor_date).dt.days
+    z = 1.2816 * np.array([gap_sigma(retail, c, g) for c, g in zip(df.commodity_id, gap)])
+    mid = lr[:, 1]
+    return np.column_stack([mid - np.hypot(mid - lr[:, 0], z), mid, mid + np.hypot(lr[:, 2] - mid, z)])
+
+
+def old_anchor_rows(frames: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Past BLS prices paired with an anchor as old as the "older data" predictions use (over
+    MAX_ANCHOR_AGE_DAYS, up to MAX_OLD_ANCHOR_AGE_DAYS), to check how well those predictions do."""
+    return training_rows(frames, 6, MAX_ANCHOR_AGE_DAYS + 1, MAX_OLD_ANCHOR_AGE_DAYS)
+
+
+def training_rows(frames: dict[str, pd.DataFrame], max_lag_obs: int = 3, min_age: int = 0,
+                  max_age: int = MAX_ANCHOR_AGE_DAYS) -> pd.DataFrame:
     """Each retail observation becomes up to `max_lag_obs` examples, anchored 1..k observations back,
     so the model learns to predict across the 1-3 month gaps it faces in production (BLS publishes with a lag)."""
     retail = retail_series(frames["prices"])
@@ -418,17 +502,22 @@ def training_rows(frames: dict[str, pd.DataFrame], max_lag_obs: int = 3) -> pd.D
     g = retail.groupby(["commodity_id", "region_code"])
     for k in range(1, max_lag_obs + 1):
         part = retail.assign(anchor_date=g.obs_date.shift(k), anchor_price=g.price.shift(k)).dropna(subset=["anchor_price"])
-        parts.append(part[(part.obs_date - part.anchor_date).dt.days <= MAX_ANCHOR_AGE_DAYS])
+        parts.append(part[(part.obs_date - part.anchor_date).dt.days.between(min_age, max_age)])
     rows = pd.concat(parts).rename(columns={"obs_date": "target_date"})
     return build_features(rows, frames)
 
 
-def prediction_rows(frames: dict[str, pd.DataFrame], target_date: pd.Timestamp) -> pd.DataFrame:
+def prediction_rows(frames: dict[str, pd.DataFrame], target_date: pd.Timestamp,
+                    max_age: int = MAX_ANCHOR_AGE_DAYS) -> pd.DataFrame:
+    """One row per item and region with a BLS price at most `max_age` days old. A region whose own price is over
+    MAX_ANCHOR_AGE_DAYS old is left out when the national one is newer: the national price is used instead."""
     retail = retail_series(frames["prices"])
     retail = retail[retail.region_code.isin(catalog.PREDICTION_REGIONS) & (retail.obs_date < target_date)]
     last = retail.groupby(["commodity_id", "region_code"], as_index=False).last()
     rows = last.rename(columns={"obs_date": "anchor_date", "price": "anchor_price"}).assign(target_date=target_date)
-    rows = rows[(target_date - rows.anchor_date).dt.days <= MAX_ANCHOR_AGE_DAYS]
+    age = (target_date - rows.anchor_date).dt.days
+    national = rows.commodity_id.map(rows[rows.region_code == "US"].set_index("commodity_id").anchor_date)
+    rows = rows[(age <= max_age) & ~((age > MAX_ANCHOR_AGE_DAYS) & (national > rows.anchor_date))]
     if rows.empty:
         return rows
     return build_features(rows, frames)

@@ -4,9 +4,10 @@ name: daily
 
 on:
   schedule:
-    - cron: "0 14 * * *"     # ~9-10am US Eastern, after BLS 8:30 ET releases (settings.schedule_hour_utc)
-    - cron: "0 22 * * *"     # evening run to catch late AMS reports
-    - cron: "0 16 * * 0"     # Sunday: full retrain
+    # GitHub starts these late, by 2.5 to 8 hours so far.
+    - cron: "0 14 * * *"     # morning, after BLS 8:30 ET releases: collect data only
+    - cron: "0 22 * * *"     # evening, when most of the day's USDA reports are in: collect and predict
+    - cron: "0 16 * * 0"     # Sunday: full retrain, and predict with the new model
   workflow_dispatch:
     inputs:
       retrain:
@@ -52,13 +53,16 @@ jobs:
         if: steps.check.outputs.skip != 'true'
       - run: fso init-db
         if: steps.check.outputs.skip != 'true'
-      # --strict fails the run (and GitHub emails you) when a source failed or there is no prediction for today.
+      # --strict fails the run (and GitHub emails you) when a source failed or there is no prediction for today (the
+      # morning run doesn't predict, so it only checks the sources).
       # The steps below still run, so the summary page shows what went wrong.
-      - name: Ingest, retrain on Sundays or when asked, predict
+      - name: Collect; predict in the evening; retrain on Sundays or when asked
         if: steps.check.outputs.skip != 'true'
         run: |
           if [ "${{ github.event.schedule }}" = "0 16 * * 0" ] || [ "${{ inputs.retrain }}" = "true" ]; then
             fso daily --retrain --strict
+          elif [ "${{ github.event.schedule }}" = "0 14 * * *" ]; then
+            fso daily --collect-only --strict
           else
             fso daily --strict
           fi
