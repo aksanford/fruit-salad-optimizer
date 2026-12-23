@@ -27,7 +27,9 @@ def report() -> str:
                                           left(coalesce(message, ''), 300) AS message
                                    FROM ingest_run ORDER BY source, id DESC"""), conn)
         prices = pd.read_sql(text("""
-            SELECT po.source, po.price_type, c.slug, po.region_code, po.variant, count(*) AS n,
+            SELECT po.source, po.price_type, c.slug, po.region_code,
+                   -- wholesale has thousands of variants that the report doesn't show: don't download them
+                   CASE WHEN po.price_type = 'retail_advertised' THEN po.variant ELSE '' END AS variant, count(*) AS n,
                    min(po.obs_date) AS first, max(po.obs_date) AS last,
                    count(*) FILTER (WHERE po.price_low < po.price_high) AS n_with_range
             FROM price_observation po JOIN commodity c ON c.id = po.commodity_id

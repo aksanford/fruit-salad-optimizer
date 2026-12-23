@@ -618,6 +618,8 @@ anywhere in the pack name, so a 5 lb bag of potatoes at $3.49 went in as $3.49/l
 - **Weight-based packs are converted** to the item's unit: a 5 lb bag at $3.49 becomes $0.698/lb, and a
   1 lb package of strawberries becomes a price per 12 oz. Packs measured by volume or count ("1 pint",
   "3 count") are skipped, because their weight isn't exact.
+- **An item listed twice in one week is averaged.** Some weeks the USDA report has two prices for the same item, pack
+  and region (vine-ripe tomatoes, week of December 11, 2026). They become one price, weighted by stores with ads.
 - **Packs are never averaged together.** Bagged produce is cheaper per pound than loose, so mixing packs
   would turn a change in which packs were on sale into a fake price move. For each item, the model uses the
   pack with the most observations.

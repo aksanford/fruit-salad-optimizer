@@ -84,10 +84,13 @@ your local `.env` `DATABASE_URL` at the hosted database, so `fso show` and the A
 - 16:00 UTC on Sundays: `fso daily --retrain --strict`, which also predicts with the new model.
 - Neon's free plan allows 5 GB of downloads a month and shuts the database off when they run out. So predicting
   loads only the recent history it needs, and only the Sunday retrain loads all of it (about 90 MB).
-- `--strict` marks the run failed when any source failed (a source with no key is skipped, not failed) or there is
-  no prediction for today (the morning run only checks the sources). The other sources still run first, as in the worker, and the health report still
-  goes on the summary page. A one-off failure (a government API down for an hour) usually fixes itself on the
-  next run.
+- `--strict` marks the run failed when any source failed (a source with no key is skipped, not failed). A run that
+  predicts also fails when there is no prediction for today, when an item or region that had a prediction the day
+  before has none (reported once, on the day it drops out), or when a source keeps answering but has sent nothing
+  new for longer than it normally takes (`STALE_AFTER_DAYS` in fso/pipeline.py; repeated weekly while it lasts).
+  Each problem is listed at the top of the run's page on GitHub. The other sources still run first, as in the
+  worker, and the health report still goes on the summary page. A one-off failure (a government API down for an
+  hour) usually fixes itself on the next run.
 - Each run that predicts also scores the stored predictions against any BLS month that has just been published (see
   docs/methodology.md, section 3b). When a newly scored month shows the model drifting, `--strict` fails that run
   with "accuracy drift: ..." so GitHub emails you. It warns once per month, on the day the BLS price lands.
