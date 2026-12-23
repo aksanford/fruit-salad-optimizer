@@ -66,13 +66,18 @@ jobs:
           else
             fso daily --strict
           fi
+      # After a retrain, re-run the last 12 months as a model trained only on earlier data would have predicted
+      # them (about a minute), so the accuracy page has a history to compare the live scores with.
+      - name: Replay the last 12 months for the accuracy page
+        if: always() && steps.check.outputs.skip != 'true' && (github.event.schedule == '0 16 * * 0' || inputs.retrain)
+        run: fso accuracy --replay 12 --no-score > /dev/null
       - name: Keep only the newest saved models (free-tier space)
         if: always() && steps.check.outputs.skip != 'true'
         run: fso prune --keep-models 4
       - name: Data health report
         if: always() && steps.check.outputs.skip != 'true'
         run: |
-          { echo '```'; fso db-info; echo; fso diagnose | head -80; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; fso db-info; echo; fso accuracy --no-score | head -40; echo; fso diagnose | head -80; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       # GitHub turns off scheduled workflows in a public repo after 60 days with no commits. Re-enabling the
       # workflow through the API every Sunday resets that clock, without pushing any commit.
       - name: Keep the schedule alive

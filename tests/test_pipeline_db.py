@@ -10,6 +10,8 @@ pytestmark = pytest.mark.skipif(os.getenv("FSO_TEST_DB") != "1", reason="set FSO
 def test_end_to_end():
     from fastapi.testclient import TestClient
 
+    from datetime import timedelta
+
     from fso import demo, model
     from fso.api import app
     from fso.db import init_db
@@ -24,6 +26,19 @@ def test_end_to_end():
     body = client.get("/check", params={"commodity": "bananas", "price": 0.01, "region": "MW"}).json()
     assert body["verdict"] == "great deal" and body["region"] == "MW"
     assert len(client.get("/prices", params={"region": "S"}).json()) == 9
+
+
+    # accuracy: predictions stored for a past month are scored once its BLS (demo) price exists, once only
+    from datetime import date
+
+    from fso import accuracy
+    model.predict((date.today().replace(day=1) - timedelta(days=70)).replace(day=5))  # anchored on the month before
+    new = accuracy.score_live()
+    assert new and accuracy.score_live() == []
+    assert accuracy.replay(2) > 0
+    acc = client.get("/accuracy").json()
+    assert acc["has_live"] and {m["kind"] for m in acc["months"]} == {"live", "replay"}
+    assert {"error", "naive_error", "in_band"} <= set(acc["items"][0])
 
 
 def test_web_page_and_store_endpoints():

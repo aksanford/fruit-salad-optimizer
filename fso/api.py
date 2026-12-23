@@ -159,6 +159,16 @@ def items(region: str = "US"):
     return sorted(out, key=lambda i: (i["category"], i["name"]))
 
 
+@app.get("/accuracy")
+def accuracy():
+    """How accurate the fair price has been: each month's predictions against the BLS average once it is out.
+    error is the mean |fair price - BLS| / BLS; naive_error is the same for last month's BLS price (no model);
+    in_band is the share of actual prices inside p10-p90 (target 0.8). kind 'live' = what the app showed,
+    'replay' = a model trained only on earlier data, re-run on that month."""
+    from fso import accuracy as A
+    return A.summary()
+
+
 @app.get("/stores")
 def stores(region: str | None = None):
     """Stores with shelf prices from the last two weeks (Kroger's API, or your own CSV imports)."""

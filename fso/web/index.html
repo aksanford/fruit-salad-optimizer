@@ -152,6 +152,16 @@
     tr[data-c]:not(.priced) td.value, td.value:empty { display: none; }
     .table-wrap { overflow: visible; }
   }
+  /* "How accurate is this?" tables stay real tables on phones (they have 3-4 short columns) */
+  table.acc { min-width: 0; margin-top: 6px; }
+  table.acc th, table.acc td { padding: 5px 6px; }
+  .acc .replay { color: var(--muted); font-size: 12px; }
+  .acc .warn { color: var(--above); }
+  @media (max-width: 720px) {
+    table.acc { display: table; } table.acc thead { display: table-header-group; }
+    table.acc tbody { display: table-row-group; } table.acc tr { display: table-row; }
+    table.acc th, table.acc td { display: table-cell; font-size: 14px; }
+  }
   footer { max-width: 1100px; margin: 0 auto; padding: 0 20px 30px; color: var(--muted); font-size: 12px; }
 </style>
 </head>
@@ -221,6 +231,13 @@
       <button id="shareGo" type="button" class="primary">Save my prices</button>
     </div>
     <p class="note" id="shareNote"></p>
+  </section>
+
+  <section class="card">
+    <details id="accBox">
+      <summary>How accurate is this?</summary>
+      <div class="acc" id="acc"><p class="note">Loading…</p></div>
+    </details>
   </section>
 
   <section class="card">
@@ -573,8 +590,65 @@ $("rows").addEventListener("keydown", e => {
   const next = boxes[boxes.indexOf(e.target) + 1];
   if (next) next.focus(); else e.target.blur();
 });
+// "How accurate is this?": loaded the first time it is opened, redrawn when the region changes.
+const pct1 = v => v == null ? "–" : (v * 100).toFixed(1) + "%";
+const monthName = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", year: "numeric" });
+function renderAccuracy() {
+  const a = state.accuracy;
+  if (!a) return;
+  const region = $("region").value;
+  const regionName = $("region").selectedOptions[0] ? $("region").selectedOptions[0].textContent : region;
+  const live = a.months.filter(m => m.kind === "live");
+  const rows = live.length ? live : a.months.filter(m => m.kind === "replay");
+  if (!rows.length) {
+    $("acc").innerHTML = `<p class="note">No scores yet. Each month is scored once BLS publishes its average price,
+      about two weeks after the month ends.</p>`;
+    return;
+  }
+  const m = rows[0];
+  const beat = m.naive_error != null && m.error < m.naive_error;
+  let html = a.drift.length
+    ? `<p class="warn"><b>Accuracy has slipped:</b> ${a.drift.map(esc).join("; ")}.</p>` : "";
+  html += `<p>In <b>${monthName(m.month)}</b> the fair price was off by <b>${pct1(m.error)}</b> on average from the
+    government's (BLS) average price. Just using last month's BLS price would have been off by ${pct1(m.naive_error)}${beat ? "" : ", so the model did no better that month"}. The real price landed inside the predicted range
+    ${Math.round(m.in_band * 100)}% of the time (the aim is 80%).</p>`;
+  if (!live.length) {
+    html += `<p class="note">These are <b>replayed</b> months: a model trained only on data from before each month,
+      re-run on it. Scores of the prices this page actually showed start once BLS publishes the first full month the
+      app has been running.</p>`;
+  }
+  html += `<table class="acc"><thead><tr><th>Month</th><th class="num">Off by</th>
+    <th class="num">Last month's price off by</th><th class="num">In range</th></tr></thead><tbody>` +
+    a.months.slice(0, 26).map(r => `<tr><td>${monthName(r.month)}${r.kind === "replay" && live.length
+      ? ' <span class="replay">replayed</span>' : ""}</td><td class="num">${pct1(r.error)}</td>
+      <td class="num">${pct1(r.naive_error)}</td><td class="num">${Math.round(r.in_band * 100)}%</td></tr>`).join("") +
+    `</tbody></table>`;
+  const items = a.items.filter(i => i.region === region);
+  if (items.length) {
+    html += `<p class="note" style="margin-top:14px">By item, ${esc(regionName)}, last ${items[0].months > 1 ? items[0].months + " " : ""}scored
+      months${items[0].kind === "replay" ? " (replayed)" : ""}:</p>
+      <table class="acc"><thead><tr><th>Item</th><th class="num">Off by</th>
+      <th class="num">Last month's price off by</th><th class="num">In range</th></tr></thead><tbody>` +
+      items.map(i => `<tr><td>${esc(i.name)}</td><td class="num${i.naive_error != null && i.error > i.naive_error ? " warn" : ""}">${pct1(i.error)}</td>
+        <td class="num">${pct1(i.naive_error)}</td><td class="num">${Math.round(i.in_band * 100)}%</td></tr>`).join("") +
+      `</tbody></table>`;
+  } else {
+    html += `<p class="note">No item scores for ${esc(regionName)}: BLS doesn't publish a regional price for these
+      items there, so pick National to see them.</p>`;
+  }
+  html += `<p class="note">"Off by" is how far the fair price was from the BLS average for the month.
+    ${a.expected_error ? `The model's own test expects about ${pct1(a.expected_error)}.` : ""}</p>`;
+  $("acc").innerHTML = html;
+}
+async function loadAccuracy() {
+  try { state.accuracy = await api("/accuracy"); renderAccuracy(); }
+  catch (e) { $("acc").innerHTML = `<p class="note err">Couldn't load accuracy: ${esc(e.message)}</p>`; }
+}
+$("accBox").addEventListener("toggle", () => { if ($("accBox").open && !state.accuracy) loadAccuracy(); });
+
 $("region").addEventListener("change", async () => {
   localStorage.setItem("fso.region", $("region").value);
+  renderAccuracy();
   try { await Promise.all([loadStores(), loadItems()]); await rankRef(); await rank(); } catch (e) { showError(e); }
 });
 $("store").addEventListener("change", async () => {

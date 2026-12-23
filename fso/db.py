@@ -86,7 +86,7 @@ def upsert_covariates(conn: Connection, rows: list[dict]) -> int:
     return changed
 
 
-_TABLES = ("price_observation", "covariate_observation", "prediction", "model_run", "ingest_run", "commodity", "region")
+_TABLES = ("price_observation", "covariate_observation", "prediction", "prediction_score", "model_run", "ingest_run", "commodity", "region")
 
 
 def info() -> str:

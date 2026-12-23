@@ -75,9 +75,25 @@ def daily(retrain: bool = False,
         problems = [f"source failed: {s}" for s in result["failed_sources"]]
         if result["has_predictions_today"] is False:   # None: this run only collects
             problems.append("no prediction for today")
+        problems += [f"accuracy drift: {d}" for d in result.get("accuracy_drift", [])]
         if problems:
             typer.echo("; ".join(problems) + ". Run `fso diagnose` for details.", err=True)
             raise typer.Exit(1)
+
+
+@app.command()
+def accuracy(replay: int = typer.Option(0, help="first re-score the last N months as a model trained only on "
+                                               "earlier data would have predicted them (about a minute for 12)"),
+             score: bool = typer.Option(True, help="score stored predictions against newly published BLS months")):
+    """How far the fair price has been from the BLS average, month by month, and whether accuracy is drifting."""
+    from fso import accuracy as A
+    if score:
+        new = A.score_live()
+        if new:
+            typer.echo(f"newly scored months: {', '.join(str(m) for m in new)}")
+    if replay:
+        typer.echo(f"replayed rows: {A.replay(replay)}")
+    typer.echo(A.report())
 
 
 @app.command("db-info")
