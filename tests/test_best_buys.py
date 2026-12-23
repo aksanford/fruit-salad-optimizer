@@ -130,3 +130,22 @@ def test_ams_matches_grapefruit_and_romaine_heads_only():
             {**base, "commodity": "Apples", "variety": "RED DELICIOUS", "size": "per lb", "wtd_Avg_Price": 1.49}]
     got = {(r["slug"], r["variant"]) for r in ams.parse_rows(rows, "retail_advertised", "3324")}
     assert got == {("grapefruit", "conventional|red|each"), ("lettuce_romaine", "conventional|romaine|each")}
+
+
+def test_rows_without_a_store_range_never_get_the_narrow_band():
+    nat = {"p10": 0.63, "p50": 0.65, "p90": 0.66, "store_low": 0.56, "store_high": 0.76}
+    row = {"p10": 0.69, "p50": 0.70, "p90": 0.71, "store_low": None, "store_high": None}
+    BB.fill_store_range(row, nat, (0.25, 0.25))
+    # national ratio carried over: 0.70 * 0.56 / 0.65 and 0.70 * 0.76 / 0.65
+    assert np.isclose(row["store_low"], 0.70 * 0.56 / 0.65) and np.isclose(row["store_high"], 0.70 * 0.76 / 0.65)
+    assert row["store_range_from"] == "US"
+    # no national range: the all-items spread, combined with the row's own band
+    row = {"p10": 0.69, "p50": 0.70, "p90": 0.71, "store_low": None, "store_high": None}
+    BB.fill_store_range(row, None, (0.25, 0.25))
+    assert row["store_low"] < 0.70 * np.exp(-0.25) + 1e-9 and row["store_high"] > 0.70 * np.exp(0.25) - 1e-9
+    # +6% is no longer "overpriced"
+    assert rate_price(0.742, row["store_low"], 0.70, row["store_high"])["verdict"] == "typical"
+    # a row that has its own range keeps it
+    row = {"p10": 0.69, "p50": 0.70, "p90": 0.71, "store_low": 0.6, "store_high": 0.8}
+    BB.fill_store_range(row, nat, (0.25, 0.25))
+    assert (row["store_low"], row["store_high"]) == (0.6, 0.8) and "store_range_from" not in row

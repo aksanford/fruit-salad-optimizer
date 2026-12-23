@@ -23,7 +23,14 @@ Where the numbers come from (docs/methodology.md has the long version):
 3. Which years to learn from is chosen by a holdout test, not by hand: each candidate window (1, 2, 3 years,
    all) is fitted on data before the last year and scored on how well it predicts the gaps seen in the last year.
 
-4. This spread is combined with the model's fair-price uncertainty (squares add, see `band`), and checked and
+4. Items with few informative weeks borrow strength from the other items. A week where only one chain advertised
+   (lowest = highest) says little about how far stores spread: for romaine lettuce that is 4 weeks in 5. So
+   each item's sigma is pulled toward the all-items sigma, in proportion to how little it has to go on:
+   sigma = (k * sigma_item + K * sigma_all) / (k + K), with k the item's weeks that show two or more prices.
+   K (how many such weeks count as much as the other items' evidence) is chosen by the same holdout test as
+   the window, from SHRINK_K (0 = no pooling).
+
+5. This spread is combined with the model's fair-price uncertainty (squares add, see `band`), and checked and
    rescaled against real shelf prices once there are MIN_SHELF_FOR_CALIBRATION of them (`calibrate`).
 """
 from dataclasses import dataclass, field
@@ -42,6 +49,7 @@ SINGLE_CHAIN_SOURCES = ("kroger",)
 TARGET_COVERAGE = 0.8
 Z80 = 1.2816                                   # 90th percentile of the standard normal
 WINDOWS_YEARS = (1, 2, 3, None)                # None = all history
+SHRINK_K = (0, 10, 25, 50, 100, 200, 400, 1000)          # informative weeks worth as much as the all-items spread
 MIN_ROWS = 50                                  # region-weeks needed to fit a commodity on its own
 C_GRID = np.unique(np.round(np.exp(np.linspace(0, np.log(100), 25)), 1))  # stores per independent price, 1..100
 _X = np.linspace(-8, 8, 1601)
@@ -60,6 +68,7 @@ class StoreSpread:
     pooled: tuple = (0.0, 0.0)                           # for commodities with too few AMS rows
     fit: dict = field(default_factory=dict)             # commodity_id -> {sigma, c, rows}
     window_years: int | None = None
+    shrink_k: int = 0                                    # pooling strength chosen by the holdout (see SHRINK_K)
     scale: float = 1.0                                   # k, from shelf-price calibration
     calibration: dict = field(default_factory=dict)
     chain_check: dict = field(default_factory=dict)       # Kroger prices against the range (no rescaling)
@@ -102,27 +111,52 @@ def _window(s: pd.DataFrame, end: pd.Timestamp, years: int | None) -> pd.DataFra
     return s if years is None else s[s.obs_date > end - pd.DateOffset(years=years)]
 
 
-def estimate(spreads: pd.DataFrame, years: int | None = None, end: pd.Timestamp | None = None) -> StoreSpread:
+def _share_down(g: pd.DataFrame) -> float:
+    md, mu = g.down.median(), g.up.median()
+    return md / (md + mu) if md + mu > 0 else 0.5
+
+
+def _fits(spreads: pd.DataFrame, years: int | None, end: pd.Timestamp | None) -> dict | None:
+    """The slow part of `estimate`, which does not depend on the pooling strength: the all-items fit and each
+    item's own fit, for one window."""
     if spreads.empty:
-        return StoreSpread()
+        return None
     end = end if end is not None else spreads.obs_date.max()
     s = _window(spreads, end, years)
-    out = StoreSpread(window_years=years)
-
-    def halves(g: pd.DataFrame) -> tuple[tuple[float, float], float, float]:
-        sigma, c = fit_sigma(g.gap.to_numpy(), g.n.to_numpy())
-        md, mu = g.down.median(), g.up.median()
-        share_down = md / (md + mu) if md + mu > 0 else 0.5
-        width = 2 * Z80 * sigma
-        return (float(width * share_down), float(width * (1 - share_down))), sigma, c
-
+    if len(s) < MIN_ROWS:
+        return None
+    items = {}
     for cid, g in s.groupby("commodity_id"):
         if len(g) >= MIN_ROWS:
-            out.by_commodity[int(cid)], sigma, c = halves(g)
-            out.fit[int(cid)] = {"sigma": round(sigma, 4), "stores_per_price": c, "rows": int(len(g))}
-    if len(s) >= MIN_ROWS:
-        out.pooled = halves(s)[0]
+            sigma, c = fit_sigma(g.gap.to_numpy(), g.n.to_numpy())
+            items[int(cid)] = {"sigma": sigma, "c": c, "share": _share_down(g), "rows": int(len(g)),
+                               "informative": int((g.gap > 0).sum())}   # weeks with at least two different prices
+    return {"sigma": fit_sigma(s.gap.to_numpy(), s.n.to_numpy())[0], "share": _share_down(s), "items": items}
+
+
+def _assemble(fits: dict | None, years: int | None, shrink_k: int) -> StoreSpread:
+    out = StoreSpread(window_years=years, shrink_k=shrink_k)
+    if fits is None:
+        return out
+
+    def halves(sigma: float, share: float) -> tuple[float, float]:
+        width = 2 * Z80 * sigma
+        return float(width * share), float(width * (1 - share))
+
+    out.pooled = halves(fits["sigma"], fits["share"])
+    for cid, f in fits["items"].items():
+        k = f["informative"]
+        w = k / (k + shrink_k) if k + shrink_k > 0 else 1.0
+        sigma = w * f["sigma"] + (1 - w) * fits["sigma"]
+        out.by_commodity[cid] = halves(sigma, w * f["share"] + (1 - w) * fits["share"])
+        out.fit[cid] = {"sigma": round(sigma, 4), "sigma_own": round(f["sigma"], 4), "stores_per_price": f["c"],
+                        "rows": f["rows"], "informative_rows": k, "own_weight": round(w, 3)}
     return out
+
+
+def estimate(spreads: pd.DataFrame, years: int | None = None, end: pd.Timestamp | None = None,
+             shrink_k: int = 0) -> StoreSpread:
+    return _assemble(_fits(spreads, years, end), years, shrink_k)
 
 
 def _score(est: StoreSpread, test: pd.DataFrame) -> dict:
@@ -141,23 +175,28 @@ def _score(est: StoreSpread, test: pd.DataFrame) -> dict:
             "error": float(np.mean(np.abs(obs[good] - pred[good])))}
 
 
-def choose_window(spreads: pd.DataFrame) -> tuple[int | None, dict]:
-    """Fit each candidate window on data before the last year of AMS data, score it on the last year, keep the
-    best. If the market's spread were stable, every window would score about the same."""
+def choose_window(spreads: pd.DataFrame) -> tuple[int | None, int, dict]:
+    """Fit each candidate window and pooling strength on data before the last year of AMS data, score it on the
+    last year, keep the best. Returns (window_years, shrink_k, report). If the market's spread were stable,
+    every window would score about the same."""
     if spreads.empty:
-        return None, {"note": "no AMS ranges yet"}
+        return None, 0, {"note": "no AMS ranges yet"}
     cutoff = spreads.obs_date.max() - pd.DateOffset(years=1)
     test = spreads[spreads.obs_date > cutoff]
     if spreads.obs_date.min() > cutoff - pd.DateOffset(years=1) or test.empty:
-        return None, {"note": "need 2+ years of AMS ranges for a holdout check"}
+        return None, 0, {"note": "need 2+ years of AMS ranges for a holdout check"}
     scores = {}
     for y in WINDOWS_YEARS:
-        sc = _score(estimate(spreads, y, cutoff), test)
-        scores["all" if y is None else f"{y}y"] = sc
-    best = min(scores, key=lambda k: scores[k]["error"])
-    report = {"holdout_from": str(cutoff.date()), "chosen_window": best,
-              **{k: {kk: vv for kk, vv in v.items() if kk != "error"} for k, v in scores.items()}}
-    return (None if best == "all" else int(best[:-1])), report
+        fits = _fits(spreads, y, cutoff)                 # fitted once, reused for every pooling strength
+        for k in SHRINK_K:
+            sc = _score(_assemble(fits, y, k), test)
+            scores[("all" if y is None else f"{y}y", k)] = sc
+    (best_w, best_k) = min(scores, key=lambda key: scores[key]["error"])
+    plain = lambda v: {kk: vv for kk, vv in v.items() if kk != "error"}
+    report = {"holdout_from": str(cutoff.date()), "chosen_window": best_w, "chosen_shrink_k": best_k,
+              **{w: plain(scores[(w, 0)]) for w, k in scores if k == 0},
+              "by_shrink_k": {f"{w} K={k}": round(v["error"], 4) for (w, k), v in scores.items()}}
+    return (None if best_w == "all" else int(best_w[:-1])), best_k, report
 
 
 def band(p10, p50, p90, down: float, up: float) -> tuple:
