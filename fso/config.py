@@ -1,3 +1,6 @@
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +32,13 @@ class Settings(BaseSettings):
     history_years: int = 10               # how far back the first backfill goes
     retrain_weekday: str = "sun"          # full retrain weekly; predictions refresh daily
     schedule_hour_utc: int = 14           # ~9-10am US Eastern, after BLS 8:30 ET releases
+    timezone: str = "America/Chicago"     # whose calendar day a prediction or shelf price belongs to
 
 
 settings = Settings()
+
+
+def local_today() -> date:
+    """Today's date where the shopper is. The evening run often starts after midnight UTC; dating its rows by the
+    UTC clock would label tonight's prices as tomorrow's."""
+    return datetime.now(ZoneInfo(settings.timezone)).date()

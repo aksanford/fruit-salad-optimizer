@@ -166,12 +166,19 @@ had 41 of the 42 jumps, while oranges, grapefruit and potatoes had none in ten y
 it would be a false alarm. The page doesn't quote the pooled odds, because they differ by item. The analysis used the national index and BLS national prices; advertised (sale) prices
 react much less (correlation 0.16 at a one- to two-week lead).
 
-**Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
+**Rule: no stale anchors.** If the last BLS price for an item and region is more than 180 days old, we
 don't predict it. BLS has stopped publishing some series, for example most regional strawberry series in
 2020. A "fair price" anchored on a 2020 price would be fiction. Where a region's series has ended but the national one is current, `/check`
-uses the national price and says so in the `region` field. The 100-day limit comes from the publication
-schedule: the newest BLS month is normally 30 to 75 days old. Anything older than that means a gap, not a
-delay.
+uses the national price and says so in the `region` field. 
+
+**Older data (100 to 180 days).** The newest BLS month is normally 30 to 75 days old. Anything over 100 days means
+a gap, not a delay: too few stores stocked the item for BLS to publish a price, as with navel oranges and
+grapefruit in autumn 2026. The model never trains on such gaps, but the last price is still the best starting
+point, so it is used with a wider range, and the page labels the item "older data". The extra width is measured
+per item: how much further its BLS prices have drifted over that many months than over 3 months (the 80% spread
+of past log changes), added to the model's band as squares. For grapefruit after 5 months that is about 8% each way, for
+strawberries about 25%. A region with an old price of its own uses the national one when that is newer. Each
+retrain scores these predictions on the last year as well (`older_data` in the metrics).
 
 **Check.** The model is trained on everything up to a year ago and then scored on the last year, which it
 never saw. We compare it with the simplest alternative, "the price hasn't changed since the last BLS

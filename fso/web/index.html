@@ -514,6 +514,7 @@ function reportsCell(it) {
   return `<div class="reports"><span class="chip t2 unconf" title="Typed in by shoppers. Not checked.">user-reported · unconfirmed</span>${
     list.map(r => `<div>${esc(r.store)}: <b>${money(r.price)}</b> <span class="when">${shortDate(r.date)}</span></div>`).join("")}</div>`;
 }
+const monthName = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "long" });
 const shortDate = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 // "Price may increase soon": shipping-point prices (what packers charge as produce leaves the farm or port)
@@ -549,7 +550,9 @@ function buildTable() {
       <td class="item"><span class="iname">${esc(it.name)}</span> <span class="unit">per ${unit(it.unit)}</span>${
         it.scaled_from ? `<span class="sub" title="BLS no longer publishes this item for this region">national price ${
           it.region_factor >= 1 ? "+" : "−"}${Math.abs((it.region_factor - 1) * 100).toFixed(0)}% for this region (from regional ads)</span>`
-        : it.region_from ? `<span class="sub">national price (no regional data)</span>` : ""}${riseCell(it)}</td>
+        : it.region_from ? `<span class="sub">national price (no regional data)</span>` : ""}${
+        it.older_data ? `<span class="sub" title="BLS has not published a newer price for this item, so its fair price is less certain and its normal range is wider">older data (BLS, ${
+          monthName(it.based_on_bls_month)})</span>` : ""}${riseCell(it)}</td>
       <td class="shelf"><label class="pricebox"><span>$</span><input type="number" min="0" step="0.01"
             inputmode="decimal" enterkeyhint="next" autocomplete="off" data-c="${it.commodity}"
             value="${v != null ? v : ""}" aria-label="Shelf price for ${esc(it.name)}"></label>
@@ -568,7 +571,8 @@ function buildTable() {
   $("share").hidden = !state.items.length;
   $("rows").innerHTML = html || `<tr><td colspan="7" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
   const first = state.items[0];
-  $("asOf").textContent = first ? `Predictions for ${first.as_of}, anchored on BLS prices to ${first.based_on_bls_month}. ` +
+  $("asOf").textContent = first ? `Prices as of ${first.as_of}, anchored on BLS prices to ${
+                                  state.items.map(i => i.based_on_bls_month).sort().at(-1)}. ` +
                                   `Prices are per the unit shown (BLS prices strawberries per 12 oz).` : "";
 }
 

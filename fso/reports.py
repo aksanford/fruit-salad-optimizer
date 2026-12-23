@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 
 from sqlalchemy import text
 
+from fso.config import local_today
 from fso.db import commodity_ids, tx, upsert_prices
 
 SOURCE = "user"
@@ -29,7 +30,7 @@ def save(store: str, region: str, prices: dict[str, float], fair: dict[str, floa
          day: date | None = None) -> dict:
     """Save one shopper's prices at one store. `fair` is today's fair price per item, for the typo check."""
     store = clean_store(store)
-    day = day or date.today()
+    day = day or local_today()
     with tx() as conn:
         ids = commodity_ids(conn)
     rows, refused = [], {}

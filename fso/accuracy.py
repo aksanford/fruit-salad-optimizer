@@ -55,9 +55,15 @@ RETURNING (xmax = 0) AS inserted, month
 
 
 def _actuals() -> pd.DataFrame:
-    """BLS (or demo) monthly average prices, with the month before's price as the naive forecast."""
-    frames = F.load_frames()
-    r = F.retail_series(frames["prices"])
+    """BLS (or demo) monthly average prices, with the month before's price as the naive forecast. Loads only those
+    rows: this runs every day, and the hosted database limits how much can be downloaded a month."""
+    with tx() as conn:
+        prices = pd.read_sql(text("""SELECT po.source, po.price_type, po.commodity_id, po.region_code, po.obs_date,
+                                            po.price::float AS price
+                                     FROM price_observation po JOIN commodity c ON c.id = po.commodity_id
+                                     WHERE po.price_type = 'retail_avg' AND c.slug = ANY(:slugs)"""),
+                             conn, params={"slugs": list(catalog.COMMODITY_BY_SLUG)}, parse_dates=["obs_date"])
+    r = F.retail_series(prices)
     r = r[r.region_code.isin(catalog.PREDICTION_REGIONS)].copy()
     g = r.groupby(["commodity_id", "region_code"])
     prev_date, prev_price = g.obs_date.shift(1), g.price.shift(1)
@@ -105,12 +111,15 @@ def _write(kind: str, scored: pd.DataFrame) -> list[date]:
 
 def score_live() -> list[date]:
     """Score every month whose BLS price is out against the predictions stored for it. Cheap: run it daily.
+    "Older data" predictions are left out: they are known to be less certain, and have no price from last month to
+    compare with, so they would look like drift. Each retrain scores them apart (`older_data` in its metrics).
     Returns the months scored for the first time (a BLS release just landed)."""
     with tx() as conn:
         preds = pd.read_sql(text("""SELECT commodity_id, region_code, target_date, anchor_date, p10::float AS p10,
                                            p50::float AS p50, p90::float AS p90, model_run_id
-                                    FROM prediction WHERE scaled_from IS NULL AND anchor_date IS NOT NULL"""),
-                            conn, parse_dates=["target_date", "anchor_date"])
+                                    FROM prediction WHERE scaled_from IS NULL AND anchor_date IS NOT NULL
+                                      AND target_date - anchor_date <= :age"""),
+                            conn, params={"age": F.MAX_ANCHOR_AGE_DAYS}, parse_dates=["target_date", "anchor_date"])
     return _write("live", score_frame(preds, _actuals()))
 
 

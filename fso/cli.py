@@ -63,15 +63,17 @@ def predict(day: str = typer.Option(None, help="YYYY-MM-DD, default today")):
 
 @app.command()
 def daily(retrain: bool = False,
+          collect_only: bool = typer.Option(False, "--collect-only", help="only ingest; leave predicting to the "
+                                                                          "evening run"),
           strict: bool = typer.Option(False, help="exit with an error if any source failed or there is no prediction "
                                                   "for today (GitHub Actions then marks the run failed and emails you)")):
     """One full cycle: ingest, (re)train if needed, predict."""
     from fso.pipeline import daily as _daily
-    result = _daily(retrain)
+    result = _daily(retrain, collect_only)
     typer.echo(json.dumps(result, default=str))
     if strict:
         problems = [f"source failed: {s}" for s in result["failed_sources"]]
-        if not result["has_predictions_today"]:
+        if result["has_predictions_today"] is False:   # None: this run only collects
             problems.append("no prediction for today")
         problems += [f"accuracy drift: {d}" for d in result.get("accuracy_drift", [])]
         if problems:
@@ -172,6 +174,7 @@ def show(region: str = "US"):
         vs = f"{i['vs_usual_pct']:+5.1f}% vs usual ({i['usual_verdict']})" if "usual_verdict" in i else ""
         src = (f" [national x{i['region_factor']:.3f}, regional ads]" if i.get("scaled_from")
                else " [national price]" if i.get("region_from") else "")
+        src += " [older data]" if i.get("older_data") else ""
         typer.echo(f"{i['name']:<22} ${i['fair_price']:>5.2f}/{i['unit']:<5} "
                    f"normal ${lo:.2f}-${hi:.2f}  {vs:<40} (BLS month {i['based_on_bls_month']}){src}")
 
