@@ -294,7 +294,7 @@ def test_item_bls_skipped_for_months_is_kept_with_a_wider_range_and_a_label(monk
     demo.clear()
     demo.seed(years=5)
     monkeypatch.setattr(model, "MIN_ROWS_FOR_LGBM", 10**9)     # skip the slow parts of training that don't matter here
-    monkeypatch.setattr(model.SR, "choose_window", lambda spreads: (1, {}))
+    monkeypatch.setattr(model.SR, "choose_window", lambda spreads: (1, 0, {}))
     model.train()
     client = TestClient(app)
     items = lambda r: {i["commodity"]: i for i in client.get("/items", params={"region": r}).json()}
