@@ -192,12 +192,19 @@ the warning is most reliable for iceberg lettuce and strawberries (about 6 in 10
 jump) and weakest for romaine and tomatoes (1 or 2 in 10, though tomatoes then rose 5%+ 6 times in 10), whose
 national prices rarely jump 10% in a month at all (4 and 6 times in ten years).
 
-**Rule: no stale anchors.** If the last BLS price for an item and region is more than 100 days old, we
+**Rule: no stale anchors.** If the last BLS price for an item and region is more than 180 days old, we
 don't predict it. BLS has stopped publishing some series, for example most regional strawberry series in
 2020. A "fair price" anchored on a 2020 price would be fiction. Where a region's series has ended but the national one is current, `/check`
-uses the national price and says so in the `region` field. The 100-day limit comes from the publication
-schedule: the newest BLS month is normally 30 to 75 days old. Anything older than that means a gap, not a
-delay.
+uses the national price and says so in the `region` field. 
+
+**Older data (100 to 180 days).** The newest BLS month is normally 30 to 75 days old. Anything over 100 days means
+a gap, not a delay: too few stores stocked the item for BLS to publish a price, as with navel oranges and
+grapefruit in autumn 2026. The model never trains on such gaps, but the last price is still the best starting
+point, so it is used with a wider range, and the page labels the item "older data". The extra width is measured
+per item: how much further its BLS prices have drifted over that many months than over 3 months (the 80% spread
+of past log changes), added to the model's band as squares. For grapefruit after 5 months that is about 8% each way, for
+strawberries about 25%. A region with an old price of its own uses the national one when that is newer. Each
+retrain scores these predictions on the last year as well (`older_data` in the metrics).
 
 **Check.** The model is trained on everything up to a year ago and then scored on the last year, which it
 never saw. We compare it with the simplest alternative, "the price hasn't changed since the last BLS
@@ -246,6 +253,40 @@ This band is narrow, often ±1% to ±3%. That is correct for what it measures, w
 it is the wrong yardstick for one store's price, and that is why version 0.1 called bananas at $0.69
 "overpriced" when the fair price was $0.65.
 
+## 3b. Accuracy over time
+
+The checks above run once, when the model is trained. To see whether the fair price stays right as months go by,
+the app keeps score (`fso/accuracy.py`, `fso accuracy`, the `/accuracy` endpoint, and "How accurate is this?" on
+the web page).
+
+**Live scores.** Every daily prediction is stored. When BLS publishes a month, that month's daily fair prices
+(and bands) for each item and region are averaged, because the BLS figure is a monthly average too, and compared
+with it. Only predictions made before that month's BLS price was known count. Regions shown with a scaled national
+price have no BLS price of their own, so they aren't scored. Three numbers per month:
+
+- **Off by:** mean `|fair price - BLS| / BLS`.
+- **Last month's price off by:** the same for last month's BLS price, the forecast you'd make with no model.
+  If the model can't beat it, it isn't adding anything.
+- **In range:** how often the BLS price landed inside p10-p90. It should be about 80%.
+
+**Replayed scores.** Live scores take a while to build up: the first is for the first full month the app ran,
+and it arrives about two weeks after that month ends. So after each retrain the last 12 months are also
+*replayed*: for each month, a model trained only on data from before it predicts it from the inputs it would
+have had in mid-month, and its band width is calibrated on the 6 months before the replay. They show how the
+model would have done, not what the app showed, and are labelled that way. Live predictions early in a month
+are sometimes anchored two months back (before the last BLS release), so live scores can run a little worse than
+replayed ones.
+
+**Drift.** Each newly scored live month is checked. A warning goes up when:
+
+- the error is more than 1.5 times what the model's own holdout test expects (`mape_p50`), or
+- the model did worse than last month's BLS price, or
+- over the last 3 months, the BLS price landed inside the band less than 60% of the time, or
+- an item and region did worse than last month's BLS price 3 months running.
+
+The warning shows on the web page and fails that day's `fso daily --strict` run, so GitHub emails you. A drift
+warning usually means it's time to retrain or to look at a source that changed (`fso diagnose`).
+
 ## 4. The normal range for one store
 
 **Source.** USDA's weekly National Retail Report (AMS report 3324). USDA reads the ads and digital
@@ -284,13 +325,44 @@ of the data.
 | Lemons | 20.5% | 10 |
 | Strawberries | 19.6% | 22 |
 
+**Step 1b: let thin items borrow from the others.** A week where only one chain advertised an item has a
+lowest price equal to its highest. That says nothing about how far stores spread; it only says one ad ran. For
+romaine lettuce that is 4 weeks in 5, and in December 2026 its own fit came out at σ = 0, which made romaine's
+normal range just the fair-price uncertainty ($3.14–$3.96): a store 6% above average was called "above average"
+and one 11% above "overpriced". Every item is therefore pulled toward the spread of all items together, more
+strongly the less it has to go on:
+
+```
+σ = (k × σ_item + K × σ_all) / (k + K)        k = the item's weeks with two or more different prices
+```
+
+The same is done for the below/above split. K, how much the all-items spread counts, is chosen by the same
+holdout test as the window (step 3), from 0 (no pooling) to 1,000. *December 2026, 1-year window:* K = 400 had
+the smallest holdout error (0.2711 vs 0.2754 with no pooling; 1,000 was worse again at 0.2714). The gain on the
+holdout is small, so this mainly protects thin items from a σ near zero rather than reshaping the others:
+
+| Item | Weeks with 2+ prices | σ own | σ used |
+|---|---|---|---|
+| Romaine | 24 of 99 | 0.0% | 18.6% |
+| Grapefruit | 58 of 137 | 15.0% | 19.2% |
+| Field tomatoes | 97 of 227 | 13.4% | 18.5% |
+| Bananas | 110 of 222 | 11.7% | 18.0% |
+| Potatoes, white | 291 of 385 | 19.8% | 19.8% |
+| Lemons | 202 of 286 | 20.6% | 20.1% |
+
+As a check, Kroger's shelf prices (662 prices, 46 stores; one chain, so they check but never set the range)
+fall inside the range 87% of the time with pooling, against 80.5% without. Kroger's loose bananas were below the
+range 38% of the time before and 13% after. For comparison, a large study of US grocery scanner data found that
+the same product's price differs across stores in one market and quarter with a standard deviation of about 19%
+of its mean (Kaplan and Menzio, "The Morphology of Price Dispersion", International Economic Review, 2015).
+
 **Step 2: turn σ into an 80% range.** If store prices spread out like a bell curve, 80% of stores are
 within ±1.28 σ of the average (1.28 is the 90th percentile of the standard normal distribution). Store
 prices are lopsided, though: sales pull prices further below the average than prices rise above it. So
 the total width (2 × 1.28 σ) is split between below and above the average in the same proportion as the
 typical gap from the average to the cheapest ad versus to the dearest ad.
 
-**Step 3: choose how much history to learn from, by testing.** Spreads change over time. The app fits
+**Step 3: choose how much history (and pooling) to learn from, by testing.** Spreads change over time. The app fits
 σ and *c* using 1, 2 or 3 years of history, or all of it, ending a year before the newest data. It then
 measures how well each version predicts the gaps actually seen in that last year, and uses the window
 that predicted best. In the first real run, the 1-year window predicted best: its typical predicted gap was within
@@ -304,6 +376,12 @@ their sizes add as squares (the same rule as for adding independent errors):
 store_low  = fair price * exp( - sqrt(below^2 + log(p50/p10)^2) )
 store_high = fair price * exp( + sqrt(above^2 + log(p90/p50)^2) )
 ```
+
+**Rows without a store range.** A prediction always carries a store range; the narrow p10–p90 band is never
+shown as the normal range. If a regional row has none (for example a row from before the store range existed),
+it borrows the national row's range as a ratio to the fair price, since stores spread about the same in every
+region. With no national range either, the all-items spread is combined with the row's own band as in step 4.
+`/items` and the best-buys answers then carry `store_range_from` ("US" or "all items").
 
 *Result in the first real run (December 2026):* the fair price for bananas (US) is $0.65/lb, with a normal range of $0.55 to $0.80. So
 $0.69 is now "typical" rather than "overpriced". In the Northeast the fair price is $0.68 and the range is

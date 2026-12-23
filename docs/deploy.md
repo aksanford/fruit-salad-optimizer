@@ -76,13 +76,23 @@ your local `.env` `DATABASE_URL` at the hosted database, so `fso show` and the A
 
 ## What the workflow does
 
-- 14:00 and 22:00 UTC every day: `fso daily --strict`, which ingests every source, writes predictions if anything
-  changed, and collects the day's Kroger prices.
-- 16:00 UTC on Sundays: `fso daily --retrain --strict`.
+- 14:00 UTC every day: `fso daily --collect-only --strict`, which ingests every source, including the day's Kroger
+  prices, and stops there.
+- 22:00 UTC every day: `fso daily --strict`, which ingests again and writes the predictions. By then most of the
+  day's USDA reports are in. GitHub starts scheduled runs late (2.5 to 8 hours so far), so the new prices show up
+  in the evening, US time. They are dated by the US Central calendar day (`TIMEZONE`), not the UTC one.
+- 16:00 UTC on Sundays: `fso daily --retrain --strict`, which also predicts with the new model.
+- Neon's free plan allows 5 GB of downloads a month and shuts the database off when they run out. So predicting
+  loads only the recent history it needs, and only the Sunday retrain loads all of it (about 90 MB).
 - `--strict` marks the run failed when any source failed (a source with no key is skipped, not failed) or there is
-  no prediction for today. The other sources still run first, as in the worker, and the health report still
+  no prediction for today (the morning run only checks the sources). The other sources still run first, as in the worker, and the health report still
   goes on the summary page. A one-off failure (a government API down for an hour) usually fixes itself on the
   next run.
+- Each run that predicts also scores the stored predictions against any BLS month that has just been published (see
+  docs/methodology.md, section 3b). When a newly scored month shows the model drifting, `--strict` fails that run
+  with "accuracy drift: ..." so GitHub emails you. It warns once per month, on the day the BLS price lands.
+- On Sundays (and whenever you start a run with "Retrain the model" ticked) the last 12 months are replayed for
+  the accuracy page, about a minute. The summary page shows `fso accuracy`.
 - After each run, `fso prune --keep-models 4` drops the saved model file (about 2 MB) from all but the 4 newest
   models, so the free 0.5 GB doesn't fill up. Their metrics and the predictions they made are kept.
 - GitHub turns off scheduled workflows in a public repository after 60 days without a commit. The Sunday run

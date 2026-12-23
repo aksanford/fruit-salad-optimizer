@@ -13,6 +13,7 @@ from fso import features as F
 from fso import region_scale as RS
 from fso import seasonal as SE
 from fso import store_range as SR
+from fso.config import local_today
 from fso.db import tx
 from fso.reports import SOURCE as REPORT_SOURCE
 
@@ -70,12 +71,15 @@ def _fit(df: pd.DataFrame, features: list | None = None, seed: int = 0) -> Bundl
     return Bundle("lgbm_quantile", models=models, features=features)
 
 
-def evaluate(df: pd.DataFrame) -> dict:
+def evaluate(df: pd.DataFrame, old: pd.DataFrame | None = None, retail: pd.DataFrame | None = None) -> dict:
     """Time-split backtest: train on everything before the last year, then score the last year.
 
     The last year is split in two by date. The first half sets `band_scale` (how much to widen p10-p90 so it
     covers 80%); the second half, which played no part in choosing it, reports the coverage we actually get.
     Scoring on the same rows used to calibrate would report 80% by construction.
+
+    old: rows with an older anchor than the model trains on (features.old_anchor_rows), with `retail` prices to
+    widen their range by. They are scored on the same last year and reported apart, as `older_data`.
     """
     cutoff = df.target_date.max() - pd.Timedelta(days=HOLDOUT_DAYS)
     train, test = df[df.target_date <= cutoff], df[df.target_date > cutoff]
@@ -93,12 +97,22 @@ def evaluate(df: pd.DataFrame) -> dict:
     mape = lambda p, m=slice(None): float(np.mean(np.abs(p[m] - y[m]) / y[m]))
     inside = (y >= pred[:, 0]) & (y <= pred[:, 2])
     raw_inside = (y_log >= raw[:, 0]) & (y_log <= raw[:, 2])
+    older = {}
+    if old is not None and (old.target_date > cutoff).any():
+        o = old[old.target_date > cutoff]
+        # the widening is measured on prices from before the holdout year only
+        op = np.exp(F.widen_old(o, b.predict_log_ratio(o), retail[retail.obs_date <= cutoff])) * o.anchor_price.to_numpy()[:, None]
+        oy = o.price.to_numpy()
+        older = {"older_data": {"rows": int(len(o)), "mape_p50": round(float(np.mean(np.abs(op[:, 1] - oy) / oy)), 4),
+                                "mape_naive_anchor": round(float(np.mean(np.abs(o.anchor_price.to_numpy() - oy) / oy)), 4),
+                                "coverage_p10_p90": round(float(np.mean((oy >= op[:, 0]) & (oy <= op[:, 2]))), 3)}}
     return {
         "holdout_rows": int(len(test)), "holdout_start": str(cutoff.date()), "model_kind": b.kind,
         "mape_p50": round(mape(pred[:, 1]), 4), "mape_naive_anchor": round(mape(test.anchor_price.to_numpy()), 4),
         "coverage_p10_p90_raw": round(float(np.mean(raw_inside)), 3),
         "band_scale": round(scale, 3), "calibrated_on_rows": int(cal.sum()),
         "coverage_p10_p90_calibrated_unseen": round(float(np.mean(inside[~cal])), 3) if (~cal).any() else None,
+        **older,
     }
 
 
@@ -142,23 +156,23 @@ def train() -> int:
     df = F.training_rows(frames)
     if df.empty:
         raise RuntimeError("no retail price history yet; run ingest (or `fso seed-demo`) first")
-    metrics = evaluate(df)
+    metrics = evaluate(df, F.old_anchor_rows(frames), F.retail_series(frames["prices"]))
     slug_of = dict(zip(frames["commodities"].commodity_id, frames["commodities"].slug))
     bundle = _fit(df)
     bundle.band_scale = metrics.get("band_scale", 1.0)
     metrics["train_rows"] = len(df)
     spreads = SR.ad_spreads(frames["prices"])
-    years, metrics["store_spread_holdout"] = SR.choose_window(spreads)
+    years, shrink_k, metrics["store_spread_holdout"] = SR.choose_window(spreads)
     shelf = _shelf_with_predictions(frames, bundle)
     # Kroger is one chain, so its prices check the range but do not rescale it (methodology.md, section 4, step 5)
     is_chain = shelf.source.isin(SR.SINGLE_CHAIN_SOURCES)
-    bundle.store = SR.calibrate(shelf[~is_chain], SR.estimate(spreads, years))
+    bundle.store = SR.calibrate(shelf[~is_chain], SR.estimate(spreads, years, shrink_k=shrink_k))
     bundle.store.chain_check = SR.chain_check(shelf[is_chain], bundle.store, slug_of)
     bundle.seasonal = SE.choose_window(_real_prices(frames))
     metrics["vs_usual"] = bundle.seasonal.report
     bundle.region_scale = RS.fit(frames["prices"])
     metrics["region_scaling"] = bundle.region_scale.report
-    metrics["store_spread"] = {"window_years": years or "all", "pooled_down": round(bundle.store.pooled[0], 4),
+    metrics["store_spread"] = {"window_years": years or "all", "shrink_k": shrink_k, "pooled_down": round(bundle.store.pooled[0], 4),
                                "pooled_up": round(bundle.store.pooled[1], 4),
                                "by_commodity": {slug_of.get(c, c): {"down": round(d, 4), "up": round(u, 4),
                                                                     **bundle.store.fit.get(c, {})}
@@ -201,18 +215,27 @@ def latest_model() -> tuple[int, Bundle] | None:
     return (row.id, pickle.loads(row.artifact)) if row else None
 
 
+def has_model() -> bool:
+    """Whether a trained model is saved, without downloading it."""
+    with tx() as conn:
+        return bool(conn.execute(text("SELECT 1 FROM model_run WHERE artifact IS NOT NULL LIMIT 1")).first())
+
+
 def predict(target: date | None = None) -> int:
-    """Write today's fair-price band for every commodity x region that has a retail anchor."""
+    """Write today's fair-price band for every commodity x region that has a retail anchor. Loads only the recent
+    history that needs (features.load_recent_frames)."""
     found = latest_model()
     if not found:
         raise RuntimeError("no trained model; run `fso train`")
     run_id, bundle = found
-    target_ts = pd.Timestamp(target or date.today())
-    frames = F.load_frames()
-    df = F.prediction_rows(frames, target_ts)
+    target_ts = pd.Timestamp(target or local_today())
+    rs = getattr(bundle, "region_scale", RS.RegionScale())
+    frames = F.load_recent_frames(target_ts, rs.window_weeks)
+    df = F.prediction_rows(frames, target_ts, F.MAX_OLD_ANCHOR_AGE_DAYS)
     if df.empty:
         return 0
-    band = np.exp(bundle.predict_log_ratio(df)) * df.anchor_price.to_numpy()[:, None]
+    lr = F.widen_old(df, bundle.predict_log_ratio(df), F.retail_series(frames["prices"]))
+    band = np.exp(lr) * df.anchor_price.to_numpy()[:, None]
     store = getattr(bundle, "store", SR.StoreSpread())
     usual = SE.usual_levels(_real_prices(frames), df[["commodity_id", "region_code", "target_date"]],
                             getattr(bundle, "seasonal", SE.Seasonal()))
@@ -224,7 +247,6 @@ def predict(target: date | None = None) -> int:
                          usual=u.usual, usual_sigma=u.usual_sigma, usual_years=u.usual_years))
     out = pd.DataFrame(rows)
     # Regions whose own BLS series has ended: the national price scaled by USDA's regional ads
-    rs = getattr(bundle, "region_scale", RS.RegionScale())
     have = set(zip(out.commodity_id, out.region_code))
     scaled = RS.scale_rows(out[out.region_code == "US"], have, frames["prices"], rs)
     if not scaled.empty:

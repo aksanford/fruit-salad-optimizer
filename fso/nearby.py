@@ -15,6 +15,7 @@ import threading
 from datetime import date
 
 from fso import catalog
+from fso.config import local_today
 from fso.db import commodity_ids, tx, upsert_prices
 from fso.ingest import kroger
 from fso.ingest.base import SkipSource
@@ -106,7 +107,7 @@ def fetch_live(location_id: str, day: date | None = None) -> int:
     client = _client()
     if client is None:
         return 0
-    day = day or date.today()
+    day = day or local_today()
     with _lock:              # two taps on the same store shouldn't double the API calls
         from fso.stores import store_prices
         have = store_prices(f"kroger:{location_id}")

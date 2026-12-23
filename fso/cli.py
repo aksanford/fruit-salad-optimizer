@@ -72,19 +72,37 @@ def predict(day: str = typer.Option(None, help="YYYY-MM-DD, default today")):
 
 @app.command()
 def daily(retrain: bool = False,
+          collect_only: bool = typer.Option(False, "--collect-only", help="only ingest; leave predicting to the "
+                                                                          "evening run"),
           strict: bool = typer.Option(False, help="exit with an error if any source failed or there is no prediction "
                                                   "for today (GitHub Actions then marks the run failed and emails you)")):
     """One full cycle: ingest, (re)train if needed, predict."""
     from fso.pipeline import daily as _daily
-    result = _daily(retrain)
+    result = _daily(retrain, collect_only)
     typer.echo(json.dumps(result, default=str))
     if strict:
         problems = [f"source failed: {s}" for s in result["failed_sources"]]
-        if not result["has_predictions_today"]:
+        if result["has_predictions_today"] is False:   # None: this run only collects
             problems.append("no prediction for today")
+        problems += [f"accuracy drift: {d}" for d in result.get("accuracy_drift", [])]
         if problems:
             typer.echo("; ".join(problems) + ". Run `fso diagnose` for details.", err=True)
             raise typer.Exit(1)
+
+
+@app.command()
+def accuracy(replay: int = typer.Option(0, help="first re-score the last N months as a model trained only on "
+                                               "earlier data would have predicted them (about a minute for 12)"),
+             score: bool = typer.Option(True, help="score stored predictions against newly published BLS months")):
+    """How far the fair price has been from the BLS average, month by month, and whether accuracy is drifting."""
+    from fso import accuracy as A
+    if score:
+        new = A.score_live()
+        if new:
+            typer.echo(f"newly scored months: {', '.join(str(m) for m in new)}")
+    if replay:
+        typer.echo(f"replayed rows: {A.replay(replay)}")
+    typer.echo(A.report())
 
 
 @app.command("db-info")
@@ -165,6 +183,7 @@ def show(region: str = "US"):
         vs = f"{i['vs_usual_pct']:+5.1f}% vs usual ({i['usual_verdict']})" if "usual_verdict" in i else ""
         src = (f" [national x{i['region_factor']:.3f}, regional ads]" if i.get("scaled_from")
                else " [national price]" if i.get("region_from") else "")
+        src += " [older data]" if i.get("older_data") else ""
         typer.echo(f"{i['name']:<22} ${i['fair_price']:>5.2f}/{i['unit']:<5} "
                    f"normal ${lo:.2f}-${hi:.2f}  {vs:<40} (BLS month {i['based_on_bls_month']}){src}")
 

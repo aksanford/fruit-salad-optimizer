@@ -154,3 +154,39 @@ def test_rate_price_tiers():
     assert v(0.65)["store_percentile"] == 50 and v(0.80)["store_percentile"] == 90
     assert v(0.69)["tiers"]["typical"] == "0.60-0.73"
     assert v(0.80)["verdict"] == "above average"  # the top of the normal range is still inside it
+
+
+def _simulated_spreads(sigmas: dict, rows: int, one_price_share: dict | None = None, seed: int = 0):
+    """AMS-like region-weeks: gap = range of n/c store prices with spread sigma (per commodity)."""
+    import pandas as pd
+    rng = np.random.default_rng(seed)
+    out = []
+    for cid, sigma in sigmas.items():
+        n = rng.integers(20, 400, rows).astype(float)
+        draws = [rng.normal(0, sigma, max(int(k / 10), 2)) for k in n]
+        gap = np.array([np.ptp(d) for d in draws])
+        share = (one_price_share or {}).get(cid, 0.0)
+        gap[rng.random(rows) < share] = 0.0            # weeks where only one chain advertised
+        out.append(pd.DataFrame({"commodity_id": cid, "region_code": "AMS_MIDWEST", "gap": gap, "n": n,
+                                 "obs_date": pd.date_range("2024-01-07", periods=rows, freq="W"),
+                                 "down": gap / 2, "up": gap / 2}))
+    return pd.concat(out, ignore_index=True)
+
+
+def test_thin_items_borrow_spread_from_the_rest():
+    # item 3 has the same true spread as the others, but 85% of its weeks show only one price
+    s = _simulated_spreads({1: 0.2, 2: 0.2, 3: 0.2}, 150, {3: 0.85})
+    alone = store_range.estimate(s, shrink_k=0)
+    pooled = store_range.estimate(s, shrink_k=50)
+    assert alone.fit[3]["informative_rows"] < 40 and alone.fit[1]["informative_rows"] == 150
+    # pooling moves the thin item toward the others, and barely moves the well-measured ones
+    assert pooled.fit[3]["sigma"] > alone.fit[3]["sigma"]
+    assert pooled.fit[3]["own_weight"] < 0.5 < pooled.fit[1]["own_weight"]
+    assert abs(pooled.fit[1]["sigma"] - alone.fit[1]["sigma"]) < 0.02
+
+
+def test_choose_window_returns_window_and_pooling():
+    s = _simulated_spreads({1: 0.15, 2: 0.25}, 160)
+    years, k, report = store_range.choose_window(s)
+    assert k in store_range.SHRINK_K and report["chosen_shrink_k"] == k
+    assert years in store_range.WINDOWS_YEARS and "by_shrink_k" in report

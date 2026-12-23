@@ -22,8 +22,10 @@ from scipy.special import ndtr
 from sqlalchemy import text
 
 from fso.db import tx
+from fso.features import MAX_ANCHOR_AGE_DAYS
 from fso.model import TIERS, rate_price
 from fso.seasonal import rate_vs_usual
+from fso.store_range import band
 
 Z80 = 1.2816
 MAX_PREDICTION_AGE_DAYS = 7
@@ -60,6 +62,45 @@ def advice(store_pct: float, usual_pct: float | None) -> str | None:
     return None
 
 
+def _pooled_store_spread() -> tuple[float, float] | None:
+    """The all-items store spread (below, above; log units) of the newest trained model, if it has one."""
+    with tx() as conn:
+        got = conn.execute(text("""SELECT metrics->'store_spread'->>'pooled_down', metrics->'store_spread'->>'pooled_up',
+                                          metrics->'store_spread'->>'scale'
+                                   FROM model_run WHERE metrics->'store_spread' IS NOT NULL ORDER BY id DESC LIMIT 1""")).first()
+    if not got or got[0] is None or float(got[0]) + float(got[1]) <= 0:
+        return None
+    k = float(got[2]) if got[2] is not None else 1.0
+    return float(got[0]) * k, float(got[1]) * k
+
+
+def fill_store_range(row: dict, nat: dict | None, pooled: tuple[float, float] | None) -> None:
+    """Give a row without a store range one, so the normal range is never just the narrow fair-price band
+    (p10-p90 only says how sure we are about the average, not how far stores differ). First choice: the national
+    row's store range, as a ratio to its fair price (store spread is about the same in every region). Else the
+    newest model's all-items store spread, combined with this row's own band. The range is never narrower than
+    the row's own p10-p90."""
+    if row.get("store_low") is not None and row.get("store_high") is not None:
+        return
+    p10, p50, p90 = row["p10"], row["p50"], row["p90"]
+    if nat and nat.get("store_low") is not None and nat.get("store_high") is not None:
+        lo, hi = p50 * nat["store_low"] / nat["p50"], p50 * nat["store_high"] / nat["p50"]
+        row["store_range_from"] = "US"
+    elif pooled:
+        lo, hi = band(p10, p50, p90, *pooled)
+        row["store_range_from"] = "all items"
+    else:
+        lo, hi = p10, p90
+    row["store_low"], row["store_high"] = float(min(lo, p10)), float(max(hi, p90))
+
+
+def normal_range(row: dict) -> tuple[float, float]:
+    """10th-90th percentile of what stores charge (see fill_store_range for rows without one)."""
+    low = row["store_low"] if row.get("store_low") is not None else row["p10"]
+    high = row["store_high"] if row.get("store_high") is not None else row["p90"]
+    return low, high
+
+
 def latest_rows(region: str) -> dict[str, dict]:
     """Newest prediction per item for `region`, falling back to the national row when the region has none.
     When the regional row has no usual level, the national ratio of fair price to usual is used instead (a
@@ -75,6 +116,9 @@ def latest_rows(region: str) -> dict[str, dict]:
             else v)
             for k, v in r.items()}
     out = {}
+    pooled = None
+    if any(r.get("store_low") is None for regs in by.values() for r in regs.values()):
+        pooled = _pooled_store_spread()
     for slug, regs in by.items():
         if region not in regs and "US" not in regs:
             continue
@@ -86,15 +130,15 @@ def latest_rows(region: str) -> dict[str, dict]:
             row["usual"] = row["p50"] * nat["usual"] / nat["p50"]
             row["usual_sigma"] = nat["usual_sigma"]
             row["usual_from"] = "US"
+        fill_store_range(row, nat if row["region_code"] != "US" else None, pooled)
         out[slug] = row
     return out
 
 
 def assess(row: dict, price: float | None) -> dict:
     """All scores for one item. With no shelf price, only the vs-usual part."""
-    p10, p50, p90 = row["p10"], row["p50"], row["p90"]
-    low = row["store_low"] if row.get("store_low") is not None else p10
-    high = row["store_high"] if row.get("store_high") is not None else p90
+    p50 = row["p50"]
+    low, high = normal_range(row)
     out = {"commodity": row["commodity"], "name": row["commodity_name"], "category": row["category"],
            "unit": row["unit"], "region": row["region_code"], "fair_price": round(p50, 2)}
     if row.get("scaled_from"):
@@ -102,11 +146,16 @@ def assess(row: dict, price: float | None) -> dict:
         out["region_factor"] = round(row["region_factor"], 3)
     elif row.get("region_from"):
         out["region_from"] = row["region_from"]
+    if row.get("store_range_from"):
+        out["store_range_from"] = row["store_range_from"]
     usual = row.get("usual")
     if usual is not None:
         out.update(rate_vs_usual(p50, usual, row["usual_sigma"]))
         if row.get("usual_from"):
             out["usual_from"] = row["usual_from"]
+    anchor = row.get("anchor_date")
+    if anchor and (row["target_date"] - anchor).days > MAX_ANCHOR_AGE_DAYS:
+        out["older_data"] = True             # BLS has skipped this item for months: wider range, label it
     if price is not None:
         out["your_price"] = price
         r = rate_price(price, low, p50, high)

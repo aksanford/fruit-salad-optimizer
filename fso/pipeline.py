@@ -1,11 +1,12 @@
-"""Orchestration: ingest everything, then refresh predictions only if something changed."""
+"""Orchestration: ingest everything, then refresh the predictions (evening run) or stop there (morning run)."""
 import logging
 from functools import partial
 from datetime import date
 
 from sqlalchemy import text
 
-from fso import model
+from fso import accuracy, model
+from fso.config import local_today
 from fso.db import tx
 from fso.ingest import ams, bls, eia, kroger, macro, supply, terminal, weather
 from fso.ingest.base import run_source
@@ -61,25 +62,46 @@ def _failed_sources(after_id: int) -> list[str]:
                                  {"i": after_id}).scalars())
 
 
-def daily(force_retrain: bool = False) -> dict:
-    """The job the scheduler runs. Retrains when asked or when no model exists yet. The result lists the sources
-    that failed (not the ones skipped for lack of a key), so `fso daily --strict` can fail the GitHub Actions run."""
+def _score_accuracy() -> tuple[list, list[str]]:
+    """Score stored predictions against any BLS month that just came out. Drift is reported only for months
+    scored for the first time, so a bad month warns once, on the day its BLS price lands."""
+    try:
+        new = accuracy.score_live()
+        return new, (accuracy.drift(accuracy.load(), accuracy.expected_error(), new) if new else [])
+    except Exception:  # never let scoring stop the predictions that were already written
+        log.exception("accuracy scoring failed")
+        return [], []
+
+
+def daily(force_retrain: bool = False, collect_only: bool = False) -> dict:
+    """The job the scheduler runs: ingest every source, then predict. Retrains when asked or when no model exists
+    yet. collect_only (the morning run) stops after ingesting, so the database's history is read once a day, in
+    the evening, when most of the day's reports are in; without a model yet it is ignored, so a new setup gets
+    predictions from its first run.
+    The result lists the sources that failed (not the ones skipped for lack of a key), so `fso daily --strict`
+    can fail the GitHub Actions run. has_predictions_today is None for a run that only collects."""
     first_run = _last_ingest_run_id()
     changed = ingest_all()
     failed = _failed_sources(first_run)
+    has_model = model.has_model()
+    if collect_only and has_model and not force_retrain:
+        result = {"rows_changed": changed, "retrained_model_run": None, "predictions_written": 0,
+                  "failed_sources": failed, "has_predictions_today": None}
+        log.info("daily run (collect only): %s", result)
+        return result
     retrained = None
-    if force_retrain or model.latest_model() is None:
+    if force_retrain or not has_model:
         try:
             retrained = model.train()
         except RuntimeError as e:  # no data yet (e.g. no API keys): keep the worker alive
             log.warning("training skipped: %s", e)
             return {"rows_changed": changed, "retrained_model_run": None, "predictions_written": 0,
                     "failed_sources": failed, "has_predictions_today": False}
-    today = date.today()
-    n = 0
-    if changed or retrained or not _has_prediction_for(today):
-        n = model.predict(today)
+    today = local_today()
+    n = model.predict(today)
+    scored, drift = _score_accuracy()
     result = {"rows_changed": changed, "retrained_model_run": retrained, "predictions_written": n,
-              "failed_sources": failed, "has_predictions_today": _has_prediction_for(today)}
+              "failed_sources": failed, "has_predictions_today": _has_prediction_for(today),
+              "newly_scored_months": scored, "accuracy_drift": drift}
     log.info("daily run: %s", result)
     return result
