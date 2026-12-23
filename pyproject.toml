@@ -15,6 +15,7 @@ dependencies = [
     "scikit-learn>=1.5",
     "sqlalchemy>=2.0",
     "typer>=0.12",
+    "tzdata",
     "uvicorn>=0.30",
 ]
 

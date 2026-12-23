@@ -28,12 +28,13 @@ def test_end_to_end():
 
 def test_web_page_and_store_endpoints():
     """The web page's endpoints: items with verdicts, the store picker, and a store's prices."""
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from fastapi.testclient import TestClient
     from sqlalchemy import text
 
     from fso.api import app
+    from fso.config import local_today
     from fso.db import commodity_ids, tx, upsert_prices
 
     client = TestClient(app)
@@ -48,7 +49,7 @@ def test_web_page_and_store_endpoints():
 
     # shipping-point prices of strawberries up 25% over the last 4 weeks -> "price may increase soon"
     from fso.db import upsert_covariates
-    last_sunday = date.today() - timedelta(days=date.today().weekday() + 1)
+    last_sunday = local_today() - timedelta(days=local_today().weekday() + 1)
     with tx() as conn:
         conn.execute(text("DELETE FROM covariate_observation WHERE series_code LIKE 'SP:strawberries:TEST%'"))
         upsert_covariates(conn, [dict(series_code="SP:strawberries:TEST", region_code="US", source="test",
@@ -63,7 +64,7 @@ def test_web_page_and_store_endpoints():
         ids = commodity_ids(conn)
         conn.execute(text("DELETE FROM price_observation WHERE source = 'kroger' AND variant LIKE 'TEST%'"))
         upsert_prices(conn, [dict(source="kroger", price_type="store_shelf", commodity_id=ids[slug], region_code="MW",
-                                  obs_date=date.today() - timedelta(days=d), variant=f"TEST1|{d}lb", price=p,
+                                  obs_date=local_today() - timedelta(days=d), variant=f"TEST1|{d}lb", price=p,
                                   raw={"chain": "KROGER", "city": "Cincinnati", "state": "OH"})
                              for slug, p, d in (("bananas", 0.59, 1), ("bananas", 0.69, 3), ("lemons", 2.49, 1))])
     try:
@@ -214,3 +215,114 @@ def test_prune_keeps_newest_models_and_daily_strict_reports_failures(monkeypatch
     assert "source failed: bls_ap" in res.output
     assert CliRunner().invoke(cli.app, ["daily"]).exit_code == 0
     demo.clear()
+
+
+def test_predictions_from_recent_history_match_the_full_history():
+    """predict() loads only recent rows; every input the model uses must be the same as with all of history."""
+    import numpy as np
+    import pandas as pd
+    from sqlalchemy import text
+
+    from fso import demo
+    from fso import features as F
+    from fso import region_scale as RS
+    from fso.config import local_today
+    from fso.db import commodity_ids, init_db, tx, upsert_covariates, upsert_prices
+
+    init_db()
+    demo.clear()
+    demo.seed(years=4)
+    rng = np.random.default_rng(3)
+    today = pd.Timestamp(local_today())
+    weeks = pd.date_range(today - pd.Timedelta(days=1400), today - pd.Timedelta(days=3), freq="7D")
+    with tx() as conn:
+        ids = commodity_ids(conn)
+        markets = conn.execute(text("SELECT code FROM region WHERE code LIKE 'TM\\_%' ORDER BY code LIMIT 4")).scalars().all()
+        rows = [dict(source="demo", price_type="wholesale", commodity_id=ids[slug], region_code=m, obs_date=w.date(),
+                     variant=f"v{v}", price=round(float(np.exp(rng.normal(0, 0.2))), 4))
+                for slug in ("bananas", "lemons", "grapefruit") for m in markets for v in range(3) for w in weeks
+                if rng.random() < 0.7]
+        # other packs and organic ads, which must not change which pack is used
+        rows += [dict(source="demo", price_type="retail_advertised", commodity_id=ids["lemons"], region_code="AMS_SOUTHEAST",
+                      obs_date=w.date(), variant=variant, price=9.0)
+                 for w in weeks for variant in ("conventional||each", "organic||lb", "organic||2lb")]
+        upsert_prices(conn, rows)
+        upsert_covariates(conn, [dict(series_code=f"SP:{slug}:{s}", region_code="US", source="demo", obs_date=w.date(),
+                                      value=round(float(np.exp(rng.normal(2, 0.2))), 3))
+                                 for slug in ("bananas", "lettuce_iceberg") for s in range(3) for w in weeks])
+        # grapefruit: last BLS price months old, so the look-back to the anchor month is as long as it gets
+        conn.execute(text("""DELETE FROM price_observation WHERE source = 'demo' AND price_type = 'retail_avg'
+                             AND commodity_id = :g AND obs_date > :d"""),
+                     {"g": ids["grapefruit"], "d": (today - pd.Timedelta(days=140)).date()})
+    full, recent = F.load_frames(), F.load_recent_frames(today)
+    assert len(recent["prices"]) < len(full["prices"]) / 2 and len(recent["cov"]) < len(full["cov"]) / 5
+    a, b = (F.prediction_rows(f, today, F.MAX_OLD_ANCHOR_AGE_DAYS) for f in (full, recent))
+    assert len(a) == 45 and a[["wholesale_since_anchor", "ship_since_anchor", "ship_trend"]].notna().any().all()
+    pd.testing.assert_frame_equal(a[F.FEATURES + ["anchor_date", "anchor_price"]],
+                                  b[F.FEATURES + ["anchor_date", "anchor_price"]])
+    at = a[a.region_code != "US"].rename(columns={"target_date": "date"})[["commodity_id", "region_code", "date"]]
+    pd.testing.assert_series_equal(RS.factors(RS.ad_gaps(full["prices"]), at, 52),
+                                   RS.factors(RS.ad_gaps(recent["prices"]), at, 52))
+    demo.clear()
+
+
+def test_item_bls_skipped_for_months_is_kept_with_a_wider_range_and_a_label(monkeypatch):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso import demo, model
+    from fso.api import app
+    from fso.config import local_today
+    from fso.db import init_db, tx
+
+    init_db()
+    demo.clear()
+    demo.seed(years=5)
+    monkeypatch.setattr(model, "MIN_ROWS_FOR_LGBM", 10**9)     # skip the slow parts of training that don't matter here
+    monkeypatch.setattr(model.SR, "choose_window", lambda spreads: (1, {}))
+    model.train()
+    client = TestClient(app)
+    items = lambda r: {i["commodity"]: i for i in client.get("/items", params={"region": r}).json()}
+    width = lambda i: i["normal_range"][1] / i["normal_range"][0]
+    model.predict()
+    before = items("US")
+    assert not any(i.get("older_data") for i in before.values())
+    drop = text("""DELETE FROM price_observation po USING commodity c
+                   WHERE c.id = po.commodity_id AND po.source = 'demo' AND po.price_type = 'retail_avg'
+                     AND ((c.slug = 'grapefruit' AND po.region_code <> 'S') OR (c.slug = 'lemons' AND po.region_code = 'W'))
+                     AND po.obs_date > CAST(:today AS date) - CAST(:days AS int)""")
+    with tx() as conn:
+        conn.execute(drop, {"today": local_today(), "days": 110})
+        conn.execute(text("DELETE FROM prediction"))
+    model.predict()
+    us, south, west = items("US"), items("S"), items("W")
+    assert us["grapefruit"]["older_data"] and width(us["grapefruit"]) > width(before["grapefruit"])
+    assert "older_data" not in south["grapefruit"] and "older_data" not in us["bananas"]
+    # the West has an old lemon price of its own, but the national one is newer
+    assert "older_data" not in west["lemons"] and (west["lemons"].get("scaled_from") or west["lemons"].get("region_from"))
+    with tx() as conn:
+        conn.execute(drop, {"today": local_today(), "days": 185})
+        conn.execute(text("DELETE FROM prediction"))
+    model.predict()
+    assert "grapefruit" not in items("US") and "grapefruit" in items("S")
+    demo.clear()
+
+
+def test_morning_run_only_collects_and_evening_run_predicts(monkeypatch):
+    from typer.testing import CliRunner
+
+    from fso import cli, model, pipeline
+    from fso.db import init_db
+
+    init_db()
+    predicted, trained = [], []
+    monkeypatch.setattr(pipeline, "ingest_all", lambda: 5)
+    monkeypatch.setattr(pipeline, "_has_prediction_for", lambda day: bool(predicted))
+    monkeypatch.setattr(model, "predict", lambda day=None: predicted.append(day) or 45)
+    monkeypatch.setattr(model, "train", lambda: trained.append(1) or 1)
+    monkeypatch.setattr(model, "has_model", lambda: True)
+    run = lambda *args: CliRunner().invoke(cli.app, ["daily", "--strict", *args]).exit_code
+    assert run("--collect-only") == 0 and not predicted and not trained
+    assert run() == 0 and predicted == [pipeline.local_today()] and not trained
+    monkeypatch.setattr(model, "has_model", lambda: False)     # a new setup doesn't wait for the evening
+    assert run("--collect-only") == 0 and len(predicted) == 2 and trained
