@@ -215,7 +215,7 @@
             <th class="ref" id="refHead">Nearby store</th>
           </tr>
         </thead>
-        <tbody id="rows"></tbody>
+        <tbody id="rows"><tr><td colspan="7" class="empty">Loading today's prices…</td></tr></tbody>
       </table>
     </div>
     <p class="note" id="asOf"></p>
@@ -412,6 +412,18 @@ async function rankRef() {
 let timer = null;
 function scheduleRank() { clearTimeout(timer); timer = setTimeout(rank, 250); }
 
+// Phones reload a page left in the background, so the prices you typed are kept on this device for the day.
+const localDay = () => new Date().toLocaleDateString("en-CA");
+function savePrices() {
+  try { localStorage.setItem("fso.prices", JSON.stringify({ day: localDay(), prices: state.prices })); } catch (e) {}
+}
+function restorePrices() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("fso.prices") || "null");
+    if (saved && saved.day === localDay()) state.prices = saved.prices || {};
+  } catch (e) {}
+}
+
 async function rank() {
   const region = $("region").value;
   const known = new Set(state.items.map(i => i.commodity));
@@ -581,6 +593,7 @@ $("rows").addEventListener("input", e => {
   if (!c) return;
   const v = parseFloat(e.target.value);
   if (v > 0) state.prices[c] = v; else delete state.prices[c];
+  savePrices();
   scheduleRank();
 });
 $("rows").addEventListener("keydown", e => {
@@ -655,12 +668,13 @@ $("store").addEventListener("change", async () => {
   try { await pickStore(); await rank(); } catch (e) { showError(e); }
 });
 $("clear").addEventListener("click", () => {
-  state.prices = {}; state.tableDirty = true; rank();
+  state.prices = {}; savePrices(); state.tableDirty = true; rank();
 });
 
 $("useRef").addEventListener("click", () => {
   if (!state.ref) return;
   state.prices = { ...state.ref.prices, ...state.prices };   // prices you typed win
+  savePrices();
   state.tableDirty = true;
   rank();
 });
@@ -696,6 +710,7 @@ $("geo").addEventListener("click", async () => {
 (async () => {
   try {
     localStorage.removeItem("fso.fruitOnly");  // setting from the removed "Fruit only" box
+    restorePrices();
     const geoOk = setupGeo();
     $("zip").value = localStorage.getItem("fso.zip") || "";
     $("shareStore").value = localStorage.getItem("fso.shareStore") || "";
@@ -707,7 +722,10 @@ $("geo").addEventListener("click", async () => {
     else if (how === "zip" && $("zip").value) await locate({ zip: $("zip").value }, "zip");
     else if (!geoOk) $("locNote").textContent = "Enter your ZIP code to find your region and nearest Kroger-family store.";
     await rank();
-  } catch (e) { showError(e); }
+  } catch (e) {
+    showError(e);
+    if (!state.items.length) $("rows").innerHTML = `<tr><td colspan="7" class="empty">Couldn't load prices. Reload the page to try again.</td></tr>`;
+  }
 })();
 </script>
 </body>

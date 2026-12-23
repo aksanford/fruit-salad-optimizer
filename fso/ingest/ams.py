@@ -213,6 +213,38 @@ def parse_rows(rows: list[dict], price_type: str, slug: str, reasons: dict | Non
     return out
 
 
+def merge_duplicates(rows: list[dict]) -> list[dict]:
+    """One row per natural key. Some weeks a report lists the same item, pack and region twice with different
+    prices (vine ripe tomatoes, week of 2026-12-11). Saved one after the other, the last one would win and both
+    would count as changed on every run. They are averaged instead, weighted by stores with ads. National rows
+    come in two sections of the report with the same price and store count; those repeats are counted once."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        groups.setdefault((r["source"], r["price_type"], r["slug"], r["region_code"], r["obs_date"], r["variant"]),
+                          []).append(r)
+    out = []
+    for key, same in groups.items():
+        quotes: dict[tuple, dict] = {}
+        for r in same:
+            seen = quotes.setdefault((r["price"], r["sample_n"]), dict(r))
+            for k in ("price_low", "price_high"):       # only one of the two sections has the price range
+                seen[k] = seen[k] if seen[k] is not None else r[k]
+        quotes_ = list(quotes.values())
+        if len(quotes_) == 1:
+            out.append(quotes_[0])
+            continue
+        log.info("AMS: %d different prices for %s, averaged: %s", len(quotes_), " ".join(map(str, key[2:])),
+                 ", ".join(f"{q['price']} ({q['sample_n']} stores)" for q in quotes_))
+        n = [q["sample_n"] or 1 for q in quotes_]
+        lows = [q["price_low"] for q in quotes_ if q["price_low"] is not None]
+        highs = [q["price_high"] for q in quotes_ if q["price_high"] is not None]
+        stores = sum(q["sample_n"] or 0 for q in quotes_)
+        out.append({**quotes_[0], "price": round(sum(q["price"] * w for q, w in zip(quotes_, n)) / sum(n), 4),
+                    "price_low": min(lows, default=None), "price_high": max(highs, default=None),
+                    "sample_n": stores or None, "raw": {"merged": [q["raw"] for q in quotes_]}})
+    return out
+
+
 def fetch_report(slug: str, start: date, end: date, attempts: int = 4) -> list[dict]:
     """One date range of a report. MARS is slow on big ranges, so time-outs and 5xx errors are retried with
     a growing pause (5, 10, 20 s) before giving up."""
@@ -266,7 +298,7 @@ def ingest(full: bool = False, since: date | None = None) -> tuple[int, int]:
         chunk_start = start
         while chunk_start <= today:
             chunk_end = min(chunk_start + timedelta(days=91), today)
-            parsed = parse_rows(fetch_report(slug, chunk_start, chunk_end), price_type, slug)
+            parsed = merge_duplicates(parse_rows(fetch_report(slug, chunk_start, chunk_end), price_type, slug))
             for p in parsed:
                 p["commodity_id"] = ids[p.pop("slug")]
             with tx() as conn:
