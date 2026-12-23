@@ -592,7 +592,7 @@ $("rows").addEventListener("keydown", e => {
 });
 // "How accurate is this?": loaded the first time it is opened, redrawn when the region changes.
 const pct1 = v => v == null ? "–" : (v * 100).toFixed(1) + "%";
-const monthName = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", year: "numeric" });
+const monthYear = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", year: "numeric" });
 function renderAccuracy() {
   const a = state.accuracy;
   if (!a) return;
@@ -609,7 +609,7 @@ function renderAccuracy() {
   const beat = m.naive_error != null && m.error < m.naive_error;
   let html = a.drift.length
     ? `<p class="warn"><b>Accuracy has slipped:</b> ${a.drift.map(esc).join("; ")}.</p>` : "";
-  html += `<p>In <b>${monthName(m.month)}</b> the fair price was off by <b>${pct1(m.error)}</b> on average from the
+  html += `<p>In <b>${monthYear(m.month)}</b> the fair price was off by <b>${pct1(m.error)}</b> on average from the
     government's (BLS) average price. Just using last month's BLS price would have been off by ${pct1(m.naive_error)}${beat ? "" : ", so the model did no better that month"}. The real price landed inside the predicted range
     ${Math.round(m.in_band * 100)}% of the time (the aim is 80%).</p>`;
   if (!live.length) {
@@ -619,7 +619,7 @@ function renderAccuracy() {
   }
   html += `<table class="acc"><thead><tr><th>Month</th><th class="num">Off by</th>
     <th class="num">Last month's price off by</th><th class="num">In range</th></tr></thead><tbody>` +
-    a.months.slice(0, 26).map(r => `<tr><td>${monthName(r.month)}${r.kind === "replay" && live.length
+    a.months.slice(0, 26).map(r => `<tr><td>${monthYear(r.month)}${r.kind === "replay" && live.length
       ? ' <span class="replay">replayed</span>' : ""}</td><td class="num">${pct1(r.error)}</td>
       <td class="num">${pct1(r.naive_error)}</td><td class="num">${Math.round(r.in_band * 100)}%</td></tr>`).join("") +
     `</tbody></table>`;
