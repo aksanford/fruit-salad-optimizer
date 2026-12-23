@@ -57,11 +57,12 @@ Potatoes, white        $ 0.94/lb    normal $0.72-$1.14   -5.3% vs usual (cheaper
   instead: try another store, or skip it.
 - **Items.** Only produce that every source covers: bananas, navel oranges, lemons, grapefruit, strawberries,
   white potatoes, iceberg and romaine lettuce, field tomatoes. BLS stopped the rest (apples, grapes, peppers...).
-- **No stale anchors.** Items whose last BLS price is more than 100 days old get no prediction
+- **No stale anchors.** When BLS skips an item for a while, its last price is used for up to 180 days. After 100
+  days the range gets wider and the page says "older data". Past 180 days the item gets no prediction
   (BLS has discontinued some series). `fso diagnose` lists every series and whether it is current.
 - **Fallback.** With fewer than 300 training rows the model falls back to "last price ± historical spread".
-- **Schedule.** The worker ingests every source twice a day. If any row was new or changed (tracked in
-  `ingest_run.rows_changed`), it writes fresh predictions. It retrains every Sunday. A failing source is logged
+- **Schedule.** The worker ingests every source twice a day: the morning run only collects data, and the evening
+  run, when most of the day's USDA reports are in, also writes fresh predictions. It retrains every Sunday. A failing source is logged
   and does not block the others.
 
 ## Running it unattended

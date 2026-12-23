@@ -16,6 +16,7 @@ REGION_MULT = {"US": 1.0, "NE": 1.10, "MW": 0.95, "S": 0.94, "W": 1.05}
 
 def clear() -> None:
     with tx() as conn:
+        conn.execute(text("DELETE FROM prediction_score"))
         conn.execute(text("DELETE FROM prediction"))
         conn.execute(text("DELETE FROM model_run"))
         conn.execute(text("DELETE FROM price_observation WHERE source = 'demo'"))

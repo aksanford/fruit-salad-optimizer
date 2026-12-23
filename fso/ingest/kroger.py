@@ -24,7 +24,7 @@ from datetime import date
 import httpx
 
 from fso import catalog
-from fso.config import settings
+from fso.config import local_today, settings
 from fso.db import commodity_ids, tx, upsert_prices
 from fso.ingest.base import SkipSource
 
@@ -145,7 +145,7 @@ def ingest(day: date | None = None) -> tuple[int, int]:
     """One day's shelf prices at the sampled stores: about 46 stores x 7 searches = 320 product calls a day;
     Kroger's free tier allows 10,000."""
     client = Client()
-    day = day or date.today()
+    day = day or local_today()
     with tx() as conn:
         ids = commodity_ids(conn)
     rows, seen = [], set()

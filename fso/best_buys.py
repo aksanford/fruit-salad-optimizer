@@ -22,6 +22,7 @@ from scipy.special import ndtr
 from sqlalchemy import text
 
 from fso.db import tx
+from fso.features import MAX_ANCHOR_AGE_DAYS
 from fso.model import TIERS, rate_price
 from fso.seasonal import rate_vs_usual
 from fso.store_range import band
@@ -152,6 +153,9 @@ def assess(row: dict, price: float | None) -> dict:
         out.update(rate_vs_usual(p50, usual, row["usual_sigma"]))
         if row.get("usual_from"):
             out["usual_from"] = row["usual_from"]
+    anchor = row.get("anchor_date")
+    if anchor and (row["target_date"] - anchor).days > MAX_ANCHOR_AGE_DAYS:
+        out["older_data"] = True             # BLS has skipped this item for months: wider range, label it
     if price is not None:
         out["your_price"] = price
         r = rate_price(price, low, p50, high)

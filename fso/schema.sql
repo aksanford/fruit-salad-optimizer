@@ -111,3 +111,22 @@ ORDER BY p.commodity_id, p.region_code, p.target_date DESC;
 -- v0.2: older error messages could hold API keys from request URLs; mask them.
 UPDATE ingest_run SET message = regexp_replace(message, '(api_key|registrationkey)=[^&[:space:]'']+', '\1=***', 'gi')
 WHERE message ~* '(api_key|registrationkey)=[^*]';
+
+-- v0.5: accuracy over time (fso/accuracy.py). One row per month and item/region once BLS publishes the month:
+-- the month's stored predictions averaged ('live'), or a model trained only on earlier data ('replay').
+CREATE TABLE IF NOT EXISTS prediction_score (
+    kind            TEXT NOT NULL CHECK (kind IN ('live', 'replay')),
+    commodity_id    INT  NOT NULL REFERENCES commodity(id),
+    region_code     TEXT NOT NULL REFERENCES region(code),
+    month           DATE NOT NULL,                -- first day of the BLS month
+    actual          NUMERIC(10,4) NOT NULL,       -- the BLS average price
+    p10             NUMERIC(10,4) NOT NULL,
+    p50             NUMERIC(10,4) NOT NULL,
+    p90             NUMERIC(10,4) NOT NULL,
+    naive           NUMERIC(10,4),                -- last month's BLS price: the no-model forecast
+    n_predictions   INT NOT NULL,                 -- daily predictions averaged (1 for replay)
+    model_run_id    BIGINT,
+    first_scored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    scored_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, commodity_id, region_code, month)
+);

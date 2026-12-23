@@ -18,6 +18,7 @@ from sqlalchemy import text
 
 from fso import catalog
 from fso import features as F
+from fso.config import local_today
 from fso.db import tx
 
 THRESHOLD_LOG = 0.20          # 4-week rise of the chained index, in log points (0.20 = +22%)
@@ -52,7 +53,7 @@ def changes(sp: pd.DataFrame, today: date) -> dict[str, dict]:
 
 
 def signals(today: date | None = None) -> dict[str, dict]:
-    today = today or date.today()
+    today = today or local_today()
     since = today - timedelta(weeks=WEEKS + 10)
     with tx() as conn:
         sp = pd.read_sql(text("""SELECT series_code, obs_date, value FROM covariate_observation
