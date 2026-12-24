@@ -41,6 +41,47 @@ def test_end_to_end():
     assert {"error", "naive_error", "in_band"} <= set(acc["items"][0])
 
 
+def test_price_history():
+    """24 months of prices with the usual range, agreeing with the "vs. usual" verdict; gaps stay gaps."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from fso.api import app
+    from fso.db import tx
+
+    client = TestClient(app)
+    items = {i["commodity"]: i for i in client.get("/items", params={"region": "MW"}).json()}
+    if not items:
+        pytest.skip("no predictions (run test_end_to_end first)")
+    get = lambda c, r="MW": client.get("/history", params={"commodity": c, "region": r})
+    h = get("bananas").json()
+    assert h["region"] == "MW" and len(h["months"]) == 24
+    assert [m["month"] for m in h["months"]] == sorted({m["month"] for m in h["months"]})
+    ranged = [m for m in h["months"] if m["usual"]]
+    assert ranged and all(m["usual_low"] < m["usual"] < m["usual_high"] for m in ranged)
+    it = items["bananas"]
+    assert round(h["today"]["fair_price"], 2) == it["fair_price"]
+    outside = not h["today"]["usual_low"] <= h["today"]["fair_price"] <= h["today"]["usual_high"]
+    assert outside == it["usual_verdict"].startswith("unusually")
+    assert get("no_such_item").status_code == 404
+
+    gone = next(m["month"] for m in reversed(h["months"]) if m["price"])
+    with tx() as conn:
+        conn.execute(text("""UPDATE price_observation SET price_type = 'wholesale', variant = 'TEST'
+                             WHERE source = 'demo' AND price_type = 'retail_avg' AND region_code = 'MW' AND obs_date = :d
+                               AND commodity_id = (SELECT id FROM commodity WHERE slug = 'bananas')"""), {"d": gone})
+        conn.execute(text("""UPDATE prediction SET scaled_from = 'US', region_factor = 1 WHERE region_code = 'MW'
+                             AND commodity_id = (SELECT id FROM commodity WHERE slug = 'lemons')"""))
+    try:
+        assert next(m for m in get("bananas").json()["months"] if m["month"] == gone)["price"] is None
+        assert get("lemons").json()["region"] == "US"     # no BLS price of its own: the national history
+    finally:
+        with tx() as conn:
+            conn.execute(text("""UPDATE price_observation SET price_type = 'retail_avg', variant = ''
+                                 WHERE source = 'demo' AND variant = 'TEST'"""))
+            conn.execute(text("UPDATE prediction SET scaled_from = NULL, region_factor = NULL WHERE region_code = 'MW'"))
+
+
 def test_web_page_and_store_endpoints():
     """The web page's endpoints: items with verdicts, the store picker, and a store's prices."""
     from datetime import timedelta

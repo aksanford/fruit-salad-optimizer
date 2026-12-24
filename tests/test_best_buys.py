@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from fso import best_buys as BB
 from fso import catalog, seasonal as SE
@@ -149,3 +150,13 @@ def test_rows_without_a_store_range_never_get_the_narrow_band():
     row = {"p10": 0.69, "p50": 0.70, "p90": 0.71, "store_low": 0.6, "store_high": 0.8}
     BB.fill_store_range(row, nat, (0.25, 0.25))
     assert (row["store_low"], row["store_high"]) == (0.6, 0.8) and "store_range_from" not in row
+
+
+def test_usual_level_uses_the_latest_cpi_even_when_the_item_has_no_recent_price():
+    """The history chart looks at one item alone. If BLS skipped it for years, its own last month's CPI is stale."""
+    months = pd.date_range("2015-01-15", "2025-01-15", freq="12MS") + pd.Timedelta(days=14)
+    cpi = pd.DataFrame({"region_code": "NE", "obs_date": months, "cpi": [100.0] * 5 + [200.0] * (len(months) - 5)})
+    real = cpi.iloc[:5].assign(commodity_id=1, price=2.0, log_real=np.log(2.0 / 100), cal_month=lambda d: d.obs_date.dt.month)
+    at = pd.DataFrame({"commodity_id": [1], "region_code": ["NE"], "target_date": [months[-1] + pd.Timedelta(days=1)]})
+    assert SE.usual_levels(real, at, SE.Seasonal(3)).usual[0] == pytest.approx(2.0)
+    assert SE.usual_levels(real, at, SE.Seasonal(3), cpi).usual[0] == pytest.approx(4.0)
