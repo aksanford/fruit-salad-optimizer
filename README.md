@@ -190,10 +190,11 @@ fso/features.py      as-of feature building (shared by training and prediction)
 fso/model.py         train / backtest / calibrate / predict / rate_price
 fso/store_range.py   how far one store's price sits from the average (USDA ad ranges)
 fso/seasonal.py      usual price for the time of year, and how far a normal year strays from it
+fso/history.py       24 months of prices with the usual range, for the web page charts
 fso/best_buys.py     combine store and vs-usual percentiles, rank, advise
 fso/pipeline.py      ingest all -> re-predict if changed
 fso/scheduler.py     APScheduler jobs
-fso/api.py           FastAPI: / (web page), /items, /prices, /check, /best-buys, /stores, /nearby, /reports, /commodities, /regions, /health
+fso/api.py           FastAPI: / (web page), /items, /history, /prices, /check, /best-buys, /stores, /nearby, /reports, /commodities, /regions, /health
 fso/nearby.py        region and nearest Kroger-family stores from a ZIP code or location; live store prices
 fso/region_scale.py  regional fair price from the national one with USDA regional ads, where BLS has no regional price
 fso/reports.py       prices shoppers report on the web page (unconfirmed)

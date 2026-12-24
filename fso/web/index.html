@@ -92,6 +92,26 @@
   .pricebox { display: inline-flex; align-items: center; gap: 2px; }
   .pricebox span { color: var(--muted); }
 
+  /* Price history: a button in each item's row opens a chart in a row of its own below it */
+  .histbtn { display: block; margin-top: 4px; padding: 2px 0; border: 0; background: none; color: var(--accent);
+             font-size: 13px; font-weight: 600; }
+  .histbtn:hover { background: none; text-decoration: underline; }
+  .histbtn::after { content: " ▾"; } .histbtn[aria-expanded=true]::after { content: " ▴"; }
+  tr.open td { border-bottom: 0; }
+  tr.hist td { padding: 4px 8px 14px; }
+  .hist .sum { margin: 0 0 6px; font-size: 14px; }   /* turns into the readout while you point at a month */
+  .hist svg { display: block; width: 100%; touch-action: pan-y; outline-offset: 2px; }
+  .hist svg text { font-size: 12px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+  .hist .grid { stroke: var(--line); } .hist .cross { stroke: var(--muted); }
+  .hist .band { fill: #dfe5e0; }
+  .hist .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .hist .gap { stroke-dasharray: 2 5; }
+  .hist .pt { fill: var(--accent); }
+  .hist .now { fill: #fff; stroke: var(--accent); stroke-width: 2.5; }
+  .hist .legend { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 13px; color: var(--muted); }
+  .hist .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .hist details { font-size: 13px; margin-top: 6px; color: var(--muted); }
+
   /* Phones: controls stack, the top 5 scroll sideways, and each item becomes a card. */
   @media (max-width: 720px) {
     body { font-size: 16px; }
@@ -151,8 +171,13 @@
     tr.priced td.value { border-top: 1px dashed var(--line); padding-top: 8px; }
     tr[data-c]:not(.priced) td.value, td.value:empty { display: none; }
     .table-wrap { overflow: visible; }
+    .histbtn { padding: 8px 0; margin: 0; font-size: 14px; }
+    /* the open chart continues the item's card */
+    tr[data-c].open { margin-bottom: 0; border-bottom: 0; border-radius: 10px 10px 0 0; }
+    tr.hist { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; margin-bottom: 8px; }
+    tr.hist td { border: 0; padding: 2px 12px 12px; }
   }
-  /* "How accurate is this?" tables stay real tables on phones (they have 3-4 short columns) */
+  /* "How accurate is this?" and price history tables stay real tables on phones (they have 3-4 short columns) */
   table.acc { min-width: 0; margin-top: 6px; }
   table.acc th, table.acc td { padding: 5px 6px; }
   .acc .replay { color: var(--muted); font-size: 12px; }
@@ -248,7 +273,7 @@
       <p><b>Store verdict</b> answers "is this store overcharging me?": where your shelf price sits among stores today,
         from great deal (cheapest 10%) to overpriced (dearest 10%).</p>
       <p><b>Vs. usual</b> answers "is this item pricey right now?": today's fair price against the item's usual price for
-        this time of year, after inflation.</p>
+        this time of year, after inflation. <b>Price history</b> shows the last 24 months, with that usual range shaded.</p>
       <p><b>Value</b> combines both into one percentile, and the five best values make your basket. Next to a price,
         it shows only when it differs from the store verdict. An item dearer
         than three quarters of the comparison is never called a best buy.</p>
@@ -265,7 +290,8 @@ const TIER = {  // verdict -> colour class, cheapest first
 };
 const UNIT = { lb: "lb", "12oz": "12 oz", each: "each", pint: "pint" };
 const $ = id => document.getElementById(id);
-const state = { items: [], prices: {}, ranked: null, ref: null, refAssess: {}, tableDirty: true, nearby: [], reports: {} };
+const state = { items: [], prices: {}, ranked: null, ref: null, refAssess: {}, tableDirty: true, nearby: [], reports: {},
+                histOpen: new Set(), hist: {} };
 
 const money = v => v == null ? "" : "$" + Number(v).toFixed(2);
 const unit = u => UNIT[u] || u;
@@ -561,7 +587,9 @@ function buildTable() {
       <td class="num fair" data-label="Fair">${money(it.fair_price)}</td>
       <td class="num range" data-label="Normal at stores">${money(it.normal_range[0])}–${money(it.normal_range[1])}</td>
       <td class="usual">${it.usual_verdict ? `${chip(it.usual_verdict)} <span class="sub">${pct(it.vs_usual_pct)} vs. usual ${money(it.usual_price)}</span>`
-                             : `<span class="sub">not enough history</span>`}</td>
+                             : `<span class="sub">not enough history</span>`}
+        <button type="button" class="histbtn" data-hist="${it.commodity}" aria-expanded="false"
+          aria-label="Price history of ${esc(it.name)}">Price history</button></td>
       <td class="ref">${refCell(it)}${reportsCell(it)}</td>
     </tr>`;
   }
@@ -570,11 +598,163 @@ function buildTable() {
   $("refHead").textContent = state.ref ? `${state.ref.name} · other stores` : "Other stores";
   $("share").hidden = !state.items.length;
   $("rows").innerHTML = html || `<tr><td colspan="7" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
+  for (const c of state.histOpen) openHistory(c);   // charts stay open when the rows are rebuilt
   const first = state.items[0];
   $("asOf").textContent = first ? `Prices as of ${first.as_of}, anchored on BLS prices to ${
                                   state.items.map(i => i.based_on_bls_month).sort().at(-1)}. ` +
                                   `Prices are per the unit shown (BLS prices strawberries per 12 oz).` : "";
 }
+
+// Price history: one item's last 24 months of BLS average prices, with the range that was usual for each time of
+// year shaded, and today's fair price at the end. Loaded when opened, then kept for the visit.
+const itemRow = c => $("rows").querySelector(`tr[data-c="${c}"]`);
+$("rows").addEventListener("click", e => {
+  const b = e.target.closest("button[data-hist]");
+  if (!b) return;
+  const c = b.dataset.hist;
+  if (state.histOpen.has(c)) {
+    state.histOpen.delete(c);
+    b.setAttribute("aria-expanded", "false");
+    itemRow(c).classList.remove("open");
+    itemRow(c).nextElementSibling.remove();
+  } else {
+    state.histOpen.add(c);
+    openHistory(c);
+  }
+});
+
+async function openHistory(c) {
+  const tr = itemRow(c);
+  if (!tr) return;   // no prices for this item in this region
+  tr.classList.add("open");
+  tr.querySelector(".histbtn").setAttribute("aria-expanded", "true");
+  const row = document.createElement("tr");
+  row.className = "hist";
+  row.innerHTML = `<td colspan="7"><p class="note">Loading…</p></td>`;
+  tr.after(row);
+  const box = row.firstElementChild;
+  const region = $("region").value, key = region + "|" + c;
+  try {
+    state.hist[key] = state.hist[key] || await api(`/history?commodity=${encodeURIComponent(c)}&region=${region}`);
+    if (row.isConnected) drawHistory(box, state.hist[key], region);
+  } catch (e) { box.innerHTML = `<p class="note err">Couldn't load the price history: ${esc(e.message)}</p>`; }
+}
+
+// a few round-number gridlines covering lo..hi
+function priceTicks(lo, hi) {
+  const raw = (hi - lo) / 5, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(0.01, [1, 2, 5, 10].map(m => m * mag).find(s => s >= raw));
+  const out = [];
+  for (let i = Math.floor(lo / step + 1e-9); ; i++) { out.push(i * step); if (i * step >= hi - 1e-9) return out; }
+}
+
+function drawHistory(box, h, asked) {
+  const pts = [...h.months.map(m => ({ ...m, date: m.month })), { ...h.today, price: h.today.fair_price, now: true }];
+  const seen = h.months.filter(m => m.price != null);
+  const notes = [];
+  if (h.region !== asked) notes.push("These are national prices: BLS has no current price of its own for this region.");
+  if (!pts.some(p => p.usual_low != null)) notes.push("There aren't enough years of prices yet to shade the usual range.");
+  const from = h.months.findIndex(m => m.price != null);
+  if (!seen.length) notes.push("BLS published no prices for these months.");
+  else if (from > 0) notes.push(`BLS published no prices here from ${monthYear(h.months[0].month)} until ${monthYear(h.months[from].month)}.`);
+  if (seen.length && h.months.slice(from).some(m => m.price == null)) notes.push("Dotted: months BLS published no price for.");
+  const lowest = seen.reduce((a, b) => !a || b.price < a.price ? b : a, null);
+  const highest = seen.reduce((a, b) => !a || b.price > a.price ? b : a, null);
+  const W = Math.max(260, box.clientWidth - 2 * parseFloat(getComputedStyle(box).paddingLeft)), H = 190;
+  const L = 44, R = 14, T = 10, B = 24;
+  const all = pts.flatMap(p => [p.price, p.usual_low, p.usual_high]).filter(v => v != null);
+  const ticks = priceTicks(Math.min(...all), Math.max(...all));
+  const y0 = ticks[0], y1 = ticks.at(-1);
+  const time = p => +new Date(p.date + "T12:00:00");
+  const t0 = time(pts[0]), t1 = time(pts.at(-1));
+  const x = p => L + (time(p) - t0) / (t1 - t0) * (W - L - R);
+  const y = v => T + (y1 - v) / (y1 - y0) * (H - T - B);
+  const at = (p, v) => `${x(p).toFixed(1)},${y(v).toFixed(1)}`;
+
+  // the band, in one piece per run of months that have a usual range
+  const runs = [];
+  pts.forEach((p, i) => {
+    if (p.usual_low == null) return;
+    if (i && pts[i - 1].usual_low != null) runs.at(-1).push(p); else runs.push([p]);
+  });
+  const band = runs.map(r => `<path class="band" d="M${r.map(p => at(p, p.usual_high)).join("L")}L${
+    [...r].reverse().map(p => at(p, p.usual_low)).join("L")}Z"/>`).join("");
+  // the line: solid between neighbouring months, dotted across months without a price
+  let line = "", last = -1;
+  pts.forEach((p, i) => {
+    if (p.price == null) return;
+    if (last >= 0) line += `<path class="line${i - last > 1 ? " gap" : ""}" d="M${at(pts[last], pts[last].price)}L${at(p, p.price)}"/>`;
+    last = i;
+  });
+  const dots = pts.map((p, i) => p.price == null || p.now ? "" :
+    `<circle class="pt" cx="${x(p).toFixed(1)}" cy="${y(p.price).toFixed(1)}" r="2.5"/>`).join("");
+  const now = pts.at(-1);
+  const every = W < 520 ? 6 : 3;
+  const months = pts.map((p, i) => p.now || i % every ? "" : `<text x="${x(p).toFixed(1)}" y="${H - 6}" text-anchor="middle">${
+    new Date(p.date + "T12:00:00").toLocaleDateString(undefined, { month: "short" })} ’${p.date.slice(2, 4)}</text>`).join("");
+  const range = p => p.usual_low == null ? "–" : `${money(p.usual_low)}–${money(p.usual_high)}`;
+  box.innerHTML = `
+    <p class="sum" aria-live="polite">${seen.length ? `Average price, last 24 months: lowest <b>${money(lowest.price)}</b> (${monthYear(lowest.month)}),
+      highest <b>${money(highest.price)}</b> (${monthYear(highest.month)}), per ${unit(h.unit)}.` : "Point at a month to read it."}</p>
+    <div class="plot"><svg viewBox="0 0 ${W} ${H}" height="${H}" tabindex="0" role="img" aria-label="Price history of ${esc(h.name)}.
+        Use the left and right arrow keys to read each month.">
+      ${ticks.map(v => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}"
+        text-anchor="end">${money(v)}</text>`).join("")}${months}${band}
+      <line class="cross" y1="${T}" y2="${H - B}" style="display:none"/>${line}${dots}
+      <circle class="now" cx="${x(now)}" cy="${y(now.price)}" r="5"/></svg></div>
+    <div class="legend">
+      <span><svg width="18" height="10" style="width:18px"><path class="line" d="M1,5H17"/></svg>BLS average price</span>
+      <span><svg width="14" height="12" style="width:14px"><rect class="band" width="14" height="12" rx="2"/></svg>usual for the time of year</span>
+      <span><svg width="14" height="14" style="width:14px"><circle class="now" cx="7" cy="7" r="5"/></svg>today's fair price</span></div>
+    ${notes.length ? `<p class="note">${notes.join(" ")}</p>` : ""}
+    <details><summary>Show as a table</summary><table class="acc"><thead><tr><th>Month</th><th class="num">Price</th>
+      <th class="num">Usual range</th></tr></thead><tbody>${[...pts].reverse().map(p => `<tr><td>${
+        p.now ? "Today (fair price)" : monthYear(p.date)}</td><td class="num">${p.price == null ? "–" : money(p.price)}</td>
+        <td class="num">${range(p)}</td></tr>`).join("")}</tbody></table></details>`;
+
+  const svg = box.querySelector(".plot svg"), sum = box.querySelector(".sum"), cross = box.querySelector(".cross");
+  const summary = sum.innerHTML;
+  let cur = null;
+  const show = i => {
+    cur = i;
+    const p = pts[i], px = x(p);
+    cross.style.display = ""; cross.setAttribute("x1", px); cross.setAttribute("x2", px);
+    // read out above the chart, where neither a finger nor the text covers the line; the height is held so
+    // the chart doesn't move under the pointer
+    if (!sum.style.minHeight) sum.style.minHeight = sum.offsetHeight + "px";
+    sum.innerHTML = `${p.now ? "Today's fair price" : monthYear(p.date)}: <b>${p.price == null ? "no BLS price" : money(p.price)}</b>${
+      p.usual_low == null ? "" : `<br>Usual for the time of year: ${range(p)}`}`;
+  };
+  const hide = () => { cur = null; cross.style.display = "none"; sum.innerHTML = summary; };
+  const nearest = e => {
+    const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
+    show(pts.reduce((b, p, i) => Math.abs(x(p) - mx) < Math.abs(x(pts[b]) - mx) ? i : b, 0));
+  };
+  svg.addEventListener("pointermove", nearest);
+  svg.addEventListener("pointerdown", nearest);
+  svg.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") hide(); });  // a tap keeps its readout
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", e => {
+    const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    show(Math.min(pts.length - 1, Math.max(0, cur == null ? pts.length - 1 : cur + d)));
+  });
+}
+// a phone turned sideways, or a resized window: redraw open charts at the new width
+let drawnWidth = innerWidth, resizeTimer = null;
+addEventListener("resize", () => {
+  if (innerWidth === drawnWidth) return;   // a phone's keyboard or address bar only changes the height
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    drawnWidth = innerWidth;
+    const region = $("region").value;
+    for (const c of state.histOpen) {
+      const tr = itemRow(c), h = state.hist[region + "|" + c];
+      if (tr && h) drawHistory(tr.nextElementSibling.firstElementChild, h, region);
+    }
+  }, 150);
+});
 
 $("rows").addEventListener("input", e => {
   const c = e.target.dataset.c;

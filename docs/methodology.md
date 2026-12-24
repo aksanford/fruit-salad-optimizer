@@ -556,6 +556,12 @@ rerun at every training.
 national ratio of fair price to usual price (`usual_from: "US"`). A ratio carries over between regions even when
 price levels differ.
 
+**The price history chart.** Each item's chart shows the last 24 months of BLS average prices. The shaded range is
+the usual price for each month from steps 1 and 2, using only the years before it, plus and minus the 80% band from
+step 4. A price above the shading is one the app would call "unusually pricey". The width of the band is measured
+once, on all the history to date, so it is the same percentage in every month. Regions without a current BLS price
+of their own show the national history (`GET /history`, `fso/history.py`).
+
 ## 6. Best buys: the fruit salad optimizer
 
 Give the app the shelf prices of the items you're considering at one store (`fso best-buys` or

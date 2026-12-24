@@ -132,14 +132,20 @@ def _check_spread(errors: pd.DataFrame, cutoff: pd.Timestamp) -> dict:
     return {"coverage_10_90_unseen": round(float(np.mean(np.abs(test.dev.to_numpy()) <= Z80 * sd)), 3)}
 
 
-def usual_levels(real: pd.DataFrame, rows: pd.DataFrame, seasonal: Seasonal) -> pd.DataFrame:
+def usual_levels(real: pd.DataFrame, rows: pd.DataFrame, seasonal: Seasonal,
+                 cpi_by_month: pd.DataFrame | None = None) -> pd.DataFrame:
     """rows: commodity_id, region_code, target_date. Returns the same rows with usual (in today's money, at the
-    latest CPI before the target date), usual_sigma and usual_years. usual is NaN with too little history."""
+    latest CPI before the target date), usual_sigma and usual_years. usual is NaN with too little history.
+
+    cpi_by_month (region_code, obs_date, cpi): where to look up that latest CPI. The default, the months in `real`,
+    is fine when `real` holds many items; one item alone can have gaps of years, and its last CPI would be stale."""
+    cpi_by_month = real if cpi_by_month is None else cpi_by_month
     spread = spreads(forecast_errors(real, seasonal.window_years), seasonal.pooled_sigma)
     out = []
     for r in rows.itertuples():
         h = _history(real, r.commodity_id, r.region_code, r.target_date.month, r.target_date, seasonal.window_years)
-        cpi = real[(real.region_code == r.region_code) & (real.obs_date < r.target_date)].sort_values("obs_date").cpi
+        cpi = cpi_by_month[(cpi_by_month.region_code == r.region_code)
+                           & (cpi_by_month.obs_date < r.target_date)].sort_values("obs_date").cpi
         if len(h) < MIN_YEARS or cpi.empty:
             out.append((np.nan, np.nan, len(h)))
             continue

@@ -157,6 +157,18 @@ def items(region: str = "US"):
     return sorted(out, key=lambda i: (i["category"], i["name"]))
 
 
+@app.get("/history")
+def price_history(commodity: str, region: str = "US"):
+    """The last 24 months of BLS average prices for one item, each with the range that was usual for that time of
+    year, plus today's fair price. `price` is null for months BLS skipped. `region` says whose prices these are:
+    'US' when BLS has no current price of its own for the region you asked for."""
+    from fso import history as H
+    got = H.history(commodity, region)
+    if not got:
+        raise HTTPException(404, f"no current prediction for {commodity}")
+    return got
+
+
 @app.get("/accuracy")
 def accuracy():
     """How accurate the fair price has been: each month's predictions against the BLS average once it is out.
