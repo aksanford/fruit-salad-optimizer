@@ -35,6 +35,14 @@ EXTRA_SOURCES = {
 }
 
 
+# A source can answer "ok" and still send nothing new (a report was renamed, or USDA paused it). These are the days
+# after which its newest row is too old: about when the model stops using it (the as-of joins in features.py), or,
+# for BLS prices, longer than any normal gap between monthly releases.
+STALE_AFTER_DAYS = {"bls_ap": 75, "ams_3324": 21, "ams_terminal": 21, "kroger": 7,
+                    "ams_shipping_point": 21, "open_meteo": 10, "eia": 21, "bls_cpi": 100}
+STALE_REPEAT_DAYS = 7      # a source that stays quiet (e.g. a government shutdown) is reported weekly, not daily
+
+
 def ingest_all(only: list[str] | None = None, full_ams: bool = False, ams_since: date | None = None) -> int:
     """Run the daily sources (or the named ones, which may include EXTRA_SOURCES). --full and --since apply to
     the USDA AMS reports, which can't tell by themselves that history is missing."""
@@ -60,6 +68,42 @@ def _failed_sources(after_id: int) -> list[str]:
     with tx() as conn:
         return list(conn.execute(text("SELECT source FROM ingest_run WHERE id > :i AND status = 'failed' ORDER BY id"),
                                  {"i": after_id}).scalars())
+
+
+def _lost_predictions(day: date) -> list[str]:
+    """Items and regions that had a prediction on the last day before `day` with any, but have none for `day`.
+    Reported once, on the day they drop out."""
+    with tx() as conn:
+        rows = conn.execute(text("""
+            SELECT c.slug, p.region_code FROM prediction p JOIN commodity c ON c.id = p.commodity_id AND c.active
+            WHERE p.target_date = (SELECT max(target_date) FROM prediction WHERE target_date < :d)
+              AND NOT EXISTS (SELECT 1 FROM prediction t WHERE t.target_date = :d
+                              AND t.commodity_id = p.commodity_id AND t.region_code = p.region_code)
+            ORDER BY 1, 2"""), {"d": day}).all()
+    by: dict[str, list[str]] = {}
+    for slug, region in rows:
+        by.setdefault(slug, []).append(region)
+    return [f"{slug} ({', '.join(regions)})" for slug, regions in by.items()]
+
+
+def stale_sources(newest: dict[str, date], today: date) -> list[str]:
+    """Which sources' newest row is older than STALE_AFTER_DAYS. Only sources that have data are checked, so one
+    skipped for lack of a key is not reported."""
+    out = []
+    for source, limit in STALE_AFTER_DAYS.items():
+        over = (today - newest[source]).days - limit if source in newest else 0
+        if over > 0 and (over - 1) % STALE_REPEAT_DAYS == 0:
+            out.append(f"{source} (newest data {newest[source]})")
+    return out
+
+
+def _newest_by_source() -> dict[str, date]:
+    with tx() as conn:
+        return dict(conn.execute(text("""
+            SELECT source, max(obs_date) FROM price_observation WHERE source = ANY(:s) GROUP BY 1
+            UNION ALL
+            SELECT source, max(obs_date) FROM covariate_observation WHERE source = ANY(:s) GROUP BY 1"""),
+            {"s": list(STALE_AFTER_DAYS)}).all())
 
 
 def _score_accuracy() -> tuple[list, list[str]]:
@@ -102,6 +146,7 @@ def daily(force_retrain: bool = False, collect_only: bool = False) -> dict:
     scored, drift = _score_accuracy()
     result = {"rows_changed": changed, "retrained_model_run": retrained, "predictions_written": n,
               "failed_sources": failed, "has_predictions_today": _has_prediction_for(today),
+              "lost_predictions": _lost_predictions(today), "stale_sources": stale_sources(_newest_by_source(), today),
               "newly_scored_months": scored, "accuracy_drift": drift}
     log.info("daily run: %s", result)
     return result

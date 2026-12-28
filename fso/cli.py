@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from datetime import date
 from pathlib import Path
 
@@ -74,8 +75,8 @@ def predict(day: str = typer.Option(None, help="YYYY-MM-DD, default today")):
 def daily(retrain: bool = False,
           collect_only: bool = typer.Option(False, "--collect-only", help="only ingest; leave predicting to the "
                                                                           "evening run"),
-          strict: bool = typer.Option(False, help="exit with an error if any source failed or there is no prediction "
-                                                  "for today (GitHub Actions then marks the run failed and emails you)")):
+          strict: bool = typer.Option(False, help="exit with an error if any source failed or went quiet, or a "
+                                                  "prediction is missing for today (GitHub Actions then marks the run failed and emails you)")):
     """One full cycle: ingest, (re)train if needed, predict."""
     from fso.pipeline import daily as _daily
     result = _daily(retrain, collect_only)
@@ -84,8 +85,14 @@ def daily(retrain: bool = False,
         problems = [f"source failed: {s}" for s in result["failed_sources"]]
         if result["has_predictions_today"] is False:   # None: this run only collects
             problems.append("no prediction for today")
+        elif result["has_predictions_today"]:
+            problems += [f"no prediction today for {x}, which had one before" for x in result["lost_predictions"]]
+        problems += [f"no new data from {s}" for s in result.get("stale_sources", [])]
         problems += [f"accuracy drift: {d}" for d in result.get("accuracy_drift", [])]
         if problems:
+            if os.getenv("GITHUB_ACTIONS"):   # shown at the top of the run's page
+                for p in problems:
+                    typer.echo(f"::error::{p}")
             typer.echo("; ".join(problems) + ". Run `fso diagnose` for details.", err=True)
             raise typer.Exit(1)
 
