@@ -190,3 +190,12 @@ def test_choose_window_returns_window_and_pooling():
     years, k, report = store_range.choose_window(s)
     assert k in store_range.SHRINK_K and report["chosen_shrink_k"] == k
     assert years in store_range.WINDOWS_YEARS and "by_shrink_k" in report
+
+
+def test_chosen_pooling_never_leaves_a_thin_item_without_spread():
+    # item 3 almost never shows two prices, before and during the holdout year, so "no spread" predicts its gaps best
+    s = _simulated_spreads({1: 0.2, 2: 0.2, 3: 0.2}, 160, {3: 0.95})
+    years, k, _ = store_range.choose_window(s)
+    est = store_range.estimate(s, years, shrink_k=k)
+    assert k >= 100
+    assert est.fit[3]["sigma_own"] < 0.05 and est.fit[3]["sigma"] > 0.1
