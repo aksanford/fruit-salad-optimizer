@@ -53,8 +53,8 @@ jobs:
         if: steps.check.outputs.skip != 'true'
       - run: fso init-db
         if: steps.check.outputs.skip != 'true'
-      # --strict fails the run (and GitHub emails you) when a source failed or there is no prediction for today (the
-      # morning run doesn't predict, so it only checks the sources).
+      # --strict fails the run (and GitHub emails you) when a source failed three runs in a row or there is
+      # no prediction for today (the morning run doesn't predict, so it only checks the sources).
       # The steps below still run, so the summary page shows what went wrong.
       - name: Collect; predict in the evening; retrain on Sundays or when asked
         if: steps.check.outputs.skip != 'true'

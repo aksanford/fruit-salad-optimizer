@@ -266,9 +266,13 @@ def test_prune_keeps_newest_models_and_daily_strict_reports_failures(monkeypatch
     monkeypatch.setattr(pipeline.terminal, "ingest", lambda **_: (0, 0))
     monkeypatch.setattr(pipeline, "_has_prediction_for", lambda day: True)
     monkeypatch.setattr(pipeline.model, "predict", lambda day=None: 0)
+    with tx() as conn:
+        conn.execute(text("DELETE FROM ingest_run WHERE source = 'bls_ap'"))
+    for _ in range(2):      # a short outage doesn't fail the run
+        assert CliRunner().invoke(cli.app, ["daily", "--strict"]).exit_code == 0
     res = CliRunner().invoke(cli.app, ["daily", "--strict"])
     assert res.exit_code == 1
-    assert "source failed: bls_ap" in res.output
+    assert "source keeps failing: bls_ap (3 runs in a row)" in res.output
     assert CliRunner().invoke(cli.app, ["daily"]).exit_code == 0
     demo.clear()
 

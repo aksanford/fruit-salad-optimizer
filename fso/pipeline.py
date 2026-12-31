@@ -2,6 +2,7 @@
 import logging
 from functools import partial
 from datetime import date
+from itertools import takewhile
 
 from sqlalchemy import text
 
@@ -35,6 +36,10 @@ EXTRA_SOURCES = {
 }
 
 
+FAILURES_TO_REPORT = 3     # about a day and a half of runs
+REPEAT_AFTER_RUNS = 14     # about a week of runs
+
+
 def ingest_all(only: list[str] | None = None, full_ams: bool = False, ams_since: date | None = None) -> int:
     """Run the daily sources (or the named ones, which may include EXTRA_SOURCES). --full and --since apply to
     the USDA AMS reports, which can't tell by themselves that history is missing."""
@@ -62,6 +67,25 @@ def _failed_sources(after_id: int) -> list[str]:
                                  {"i": after_id}).scalars())
 
 
+def lasting_failures(statuses: dict[str, list[str]]) -> list[str]:
+    """Which sources have failed often enough in a row to need a person. `statuses` holds each source's latest
+    results, newest first. One failed download changes little: the predictions use the data already saved, and the
+    next run fetches the last few weeks again. So a source is reported at its FAILURES_TO_REPORT-th failure in a
+    row, and then once every REPEAT_AFTER_RUNS while it lasts."""
+    out = []
+    for source, latest in statuses.items():
+        n = len(list(takewhile(lambda st: st == "failed", latest)))
+        if n >= FAILURES_TO_REPORT and (n - FAILURES_TO_REPORT) % REPEAT_AFTER_RUNS == 0:
+            out.append(f"{source} ({n} runs in a row)")
+    return out
+
+
+def _latest_statuses(sources: list[str]) -> dict[str, list[str]]:
+    with tx() as conn:
+        return {s: list(conn.execute(text("SELECT status FROM ingest_run WHERE source = :s AND status IN ('ok', 'failed') "
+                                          "ORDER BY id DESC LIMIT 200"), {"s": s}).scalars()) for s in sources}
+
+
 def _score_accuracy() -> tuple[list, list[str]]:
     """Score stored predictions against any BLS month that just came out. Drift is reported only for months
     scored for the first time, so a bad month warns once, on the day its BLS price lands."""
@@ -78,15 +102,17 @@ def daily(force_retrain: bool = False, collect_only: bool = False) -> dict:
     yet. collect_only (the morning run) stops after ingesting, so the database's history is read once a day, in
     the evening, when most of the day's reports are in; without a model yet it is ignored, so a new setup gets
     predictions from its first run.
-    The result lists the sources that failed (not the ones skipped for lack of a key), so `fso daily --strict`
-    can fail the GitHub Actions run. has_predictions_today is None for a run that only collects."""
+    The result lists the sources that failed (not the ones skipped for lack of a key), and the ones that keep
+    failing, for which `fso daily --strict` fails the GitHub Actions run.
+    has_predictions_today is None for a run that only collects."""
     first_run = _last_ingest_run_id()
     changed = ingest_all()
     failed = _failed_sources(first_run)
+    lasting = lasting_failures(_latest_statuses(failed))
     has_model = model.has_model()
     if collect_only and has_model and not force_retrain:
         result = {"rows_changed": changed, "retrained_model_run": None, "predictions_written": 0,
-                  "failed_sources": failed, "has_predictions_today": None}
+                  "failed_sources": failed, "lasting_failures": lasting, "has_predictions_today": None}
         log.info("daily run (collect only): %s", result)
         return result
     retrained = None
@@ -96,12 +122,13 @@ def daily(force_retrain: bool = False, collect_only: bool = False) -> dict:
         except RuntimeError as e:  # no data yet (e.g. no API keys): keep the worker alive
             log.warning("training skipped: %s", e)
             return {"rows_changed": changed, "retrained_model_run": None, "predictions_written": 0,
-                    "failed_sources": failed, "has_predictions_today": False}
+                    "failed_sources": failed, "lasting_failures": lasting, "has_predictions_today": False}
     today = local_today()
     n = model.predict(today)
     scored, drift = _score_accuracy()
     result = {"rows_changed": changed, "retrained_model_run": retrained, "predictions_written": n,
-              "failed_sources": failed, "has_predictions_today": _has_prediction_for(today),
+              "failed_sources": failed, "lasting_failures": lasting,
+              "has_predictions_today": _has_prediction_for(today),
               "newly_scored_months": scored, "accuracy_drift": drift}
     log.info("daily run: %s", result)
     return result

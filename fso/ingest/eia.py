@@ -6,6 +6,7 @@ import httpx
 from fso import catalog
 from fso.config import settings
 from fso.db import tx, upsert_covariates
+from fso.ingest import fetch
 from fso.ingest.base import SkipSource, last_obs_date
 
 
@@ -28,8 +29,8 @@ def ingest() -> tuple[int, int]:
     params = [("api_key", settings.eia_api_key), ("frequency", "weekly"), ("data[0]", "value"),
               ("start", start.isoformat()), ("length", "5000")]
     params += [("facets[series][]", s) for s in catalog.EIA_DIESEL_SERIES.values()]
-    r = httpx.get(settings.eia_url, params=params, timeout=settings.http_timeout)
-    r.raise_for_status()
+    with httpx.Client(timeout=fetch.timeout(settings.http_timeout)) as client:
+        r = fetch.get(client, settings.eia_url, params=params)
     rows = parse(r.json())
     with tx() as conn:
         return len(rows), upsert_covariates(conn, rows)
