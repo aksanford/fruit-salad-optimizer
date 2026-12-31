@@ -121,7 +121,8 @@ at that store, *I'm shopping here* copies its prices into yours. The page shows,
 - the store verdict for your shelf price (great deal ... overpriced) and the combined value verdict, with advice
   when an item is dear,
 
-and at the top, the five best-value buys at that store. With no prices
+and at the top, which day the fair prices are for (yesterday's until the evening run has predicted; amber when an
+evening update was missed), and the five best-value buys at that store. With no prices
 entered, the top 5 are the items that are cheapest right now compared with their usual price.
 
 The page needs predictions in the database. To try it on synthetic data first (PowerShell):

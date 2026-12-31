@@ -11,7 +11,7 @@ from sqlalchemy import text
 from fso import best_buys as BB
 from fso import rise_watch as RW
 from fso import stores as ST
-from fso.config import settings
+from fso.config import local_today, settings
 from fso.db import tx
 from fso.model import rate_price
 
@@ -146,13 +146,16 @@ def best_buys_season(region: str = "US", top: int = Query(5, ge=1), category: st
 def items(region: str = "US"):
     """Every item with a current prediction: fair price, the normal range of store prices, and how today's fair
     price compares with the item's usual price for the time of year. What the web page shows before you enter
-    any shelf prices."""
+    any shelf prices. as_of is the day the prediction was made for and age_days how long ago that was, by the same
+    calendar that dates predictions (settings.timezone): 0 = today's, 1 = today's evening run hasn't predicted yet."""
     out = []
+    today = local_today()
     rise = RW.signals()
     for row in BB.latest_rows(region).values():
         low, high = BB.normal_range(row)
         out.append({**BB.assess(row, None), "normal_range": [round(low, 2), round(high, 2)],
-                    "as_of": row["target_date"], "based_on_bls_month": row["anchor_date"],
+                    "as_of": row["target_date"], "age_days": max(0, (today - row["target_date"]).days),
+                    "based_on_bls_month": row["anchor_date"],
                     "price_rise": rise.get(row["commodity"])})
     return sorted(out, key=lambda i: (i["category"], i["name"]))
 

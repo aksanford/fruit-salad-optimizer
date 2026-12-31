@@ -22,6 +22,10 @@
   header { padding: 24px 20px 8px; max-width: 1100px; margin: 0 auto; }
   h1 { margin: 0; font-size: 26px; }
   header p { margin: 4px 0 0; color: var(--muted); }
+  header .fresh { margin-top: 12px; padding: 8px 12px; border-left: 4px solid var(--good); border-radius: 6px;
+                  background: var(--card); color: var(--ink); font-size: 15px; }
+  header .fresh.wait { border-color: var(--typical); }
+  header .fresh.late { border-color: var(--above); background: #fbf0df; }
   main { max-width: 1100px; margin: 0 auto; padding: 12px 20px 40px; display: grid; gap: 16px; }
   main > * { min-width: 0; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
@@ -194,6 +198,7 @@
 <header>
   <h1>🍓 Fruit Salad Optimizer</h1>
   <p>Is this store overcharging me? Is this item pricey right now? Which five buys are the best value today?</p>
+  <p class="fresh" id="fresh" role="status" hidden></p>
 </header>
 
 <main>
@@ -268,7 +273,7 @@
   <section class="card">
     <details>
       <summary>How to read this</summary>
-      <p><b>Fair price</b> is today's estimate of the average shelf price in the region. <b>Normal at stores</b> is the
+      <p><b>Fair price</b> is the estimate of the average shelf price in the region, for the day shown at the top of the page. <b>Normal at stores</b> is the
         range most stores (10th to 90th percentile) charge.</p>
       <p><b>Store verdict</b> answers "is this store overcharging me?": where your shelf price sits among stores today,
         from great deal (cheapest 10%) to overpriced (dearest 10%).</p>
@@ -393,9 +398,34 @@ function useLocation() {
 async function loadItems() {
   const region = $("region").value;
   [state.items, state.reports] = await Promise.all([api("/items?region=" + region), api("/reports?region=" + region)]);
+  state.loadedAt = Date.now();
   state.tableDirty = true;
+  renderFreshness();
   render();
 }
+
+// Which day the fair prices are for. It follows the predictions themselves, not whether the daily job "failed": a
+// run with one broken source still predicts. Predictions are made in the evening, so yesterday's are normal
+// during the day; two days old means an evening update was missed.
+const newestDay = () => state.items.map(i => i.as_of).sort().at(-1);
+const dayName = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+function renderFreshness() {
+  const day = newestDay(), box = $("fresh");
+  const age = day ? state.items.find(i => i.as_of === day).age_days : null;
+  box.hidden = false;
+  box.className = "fresh" + (age === 0 ? "" : age === 1 ? " wait" : " late");
+  box.innerHTML = age == null ? "<b>No fair prices from the last week.</b> The daily update hasn't been getting through."
+    : age === 0 ? `Fair prices are for <b>today, ${dayName(day)}</b>.`
+    : age === 1 ? `Fair prices are from <b>yesterday, ${dayName(day)}</b>. Today's aren't in yet; they usually arrive in the evening.`
+    : `<b>Fair prices are ${age} days old</b>, from ${dayName(day)}. The daily update is late or was missed, so today's prices may differ.`;
+}
+
+// Phones keep a tab open for days: coming back to it after a while loads the newest prices (what you typed stays).
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !state.loadedAt || Date.now() - state.loadedAt < 30 * 60 * 1000) return;
+  state.hist = {};
+  try { await loadItems(); await rankRef(); await rank(); } catch (e) { showError(e); }
+});
 
 // The comparison store (say, the nearest Kroger) is a reference point: its prices go in their own column and
 // never into yours, since you may be shopping anywhere. "I'm shopping here" copies them over when you are there.
@@ -565,6 +595,7 @@ document.addEventListener("click", e => {
 
 function buildTable() {
   state.tableDirty = false;
+  const newest = newestDay();
   let html = "", cat = null;
   for (const it of state.items) {
     if (it.category !== cat) {
@@ -578,7 +609,8 @@ function buildTable() {
           it.region_factor >= 1 ? "+" : "−"}${Math.abs((it.region_factor - 1) * 100).toFixed(0)}% for this region (from regional ads)</span>`
         : it.region_from ? `<span class="sub">national price (no regional data)</span>` : ""}${
         it.older_data ? `<span class="sub" title="BLS has not published a newer price for this item, so its fair price is less certain and its normal range is wider">older data (BLS, ${
-          monthName(it.based_on_bls_month)})</span>` : ""}${riseCell(it)}</td>
+          monthName(it.based_on_bls_month)})</span>` : ""}${
+        it.as_of < newest ? `<span class="sub">fair price from ${dayName(it.as_of)}, no newer one for this item</span>` : ""}${riseCell(it)}</td>
       <td class="shelf"><label class="pricebox"><span>$</span><input type="number" min="0" step="0.01"
             inputmode="decimal" enterkeyhint="next" autocomplete="off" data-c="${it.commodity}"
             value="${v != null ? v : ""}" aria-label="Shelf price for ${esc(it.name)}"></label>
@@ -599,8 +631,7 @@ function buildTable() {
   $("share").hidden = !state.items.length;
   $("rows").innerHTML = html || `<tr><td colspan="7" class="empty">No current predictions for this region. Run the daily job first.</td></tr>`;
   for (const c of state.histOpen) openHistory(c);   // charts stay open when the rows are rebuilt
-  const first = state.items[0];
-  $("asOf").textContent = first ? `Prices as of ${first.as_of}, anchored on BLS prices to ${
+  $("asOf").textContent = newest ? `Fair prices for ${dayName(newest)}, anchored on BLS prices to ${
                                   state.items.map(i => i.based_on_bls_month).sort().at(-1)}. ` +
                                   `Prices are per the unit shown (BLS prices strawberries per 12 oz).` : "";
 }
@@ -705,11 +736,11 @@ function drawHistory(box, h, asked) {
     <div class="legend">
       <span><svg width="18" height="10" style="width:18px"><path class="line" d="M1,5H17"/></svg>BLS average price</span>
       <span><svg width="14" height="12" style="width:14px"><rect class="band" width="14" height="12" rx="2"/></svg>usual for the time of year</span>
-      <span><svg width="14" height="14" style="width:14px"><circle class="now" cx="7" cy="7" r="5"/></svg>today's fair price</span></div>
+      <span><svg width="14" height="14" style="width:14px"><circle class="now" cx="7" cy="7" r="5"/></svg>latest fair price</span></div>
     ${notes.length ? `<p class="note">${notes.join(" ")}</p>` : ""}
     <details><summary>Show as a table</summary><table class="acc"><thead><tr><th>Month</th><th class="num">Price</th>
       <th class="num">Usual range</th></tr></thead><tbody>${[...pts].reverse().map(p => `<tr><td>${
-        p.now ? "Today (fair price)" : monthYear(p.date)}</td><td class="num">${p.price == null ? "–" : money(p.price)}</td>
+        p.now ? `${shortDate(p.date)} (fair price)` : monthYear(p.date)}</td><td class="num">${p.price == null ? "–" : money(p.price)}</td>
         <td class="num">${range(p)}</td></tr>`).join("")}</tbody></table></details>`;
 
   const svg = box.querySelector(".plot svg"), sum = box.querySelector(".sum"), cross = box.querySelector(".cross");
@@ -722,7 +753,7 @@ function drawHistory(box, h, asked) {
     // read out above the chart, where neither a finger nor the text covers the line; the height is held so
     // the chart doesn't move under the pointer
     if (!sum.style.minHeight) sum.style.minHeight = sum.offsetHeight + "px";
-    sum.innerHTML = `${p.now ? "Today's fair price" : monthYear(p.date)}: <b>${p.price == null ? "no BLS price" : money(p.price)}</b>${
+    sum.innerHTML = `${p.now ? `Fair price, ${shortDate(p.date)}` : monthYear(p.date)}: <b>${p.price == null ? "no BLS price" : money(p.price)}</b>${
       p.usual_low == null ? "" : `<br>Usual for the time of year: ${range(p)}`}`;
   };
   const hide = () => { cur = null; cross.style.display = "none"; sum.innerHTML = summary; };
