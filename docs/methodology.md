@@ -337,9 +337,12 @@ strongly the less it has to go on:
 ```
 
 The same is done for the below/above split. K, how much the all-items spread counts, is chosen by the same
-holdout test as the window (step 3), from 0 (no pooling) to 1,000. *December 2026, 1-year window:* K = 400 had
-the smallest holdout error (0.2711 vs 0.2754 with no pooling; 1,000 was worse again at 0.2714). The gain on the
-holdout is small, so this mainly protects thin items from a σ near zero rather than reshaping the others:
+holdout test as the window (step 3), from 100, 200, 400 or 1,000. "No pooling" (K = 0) is not on the list, because
+the holdout can't tell the choices apart: it scores the items with plenty of data, where K hardly matters. On
+December 19, 2026 it preferred K = 400 (error 0.2711 vs 0.2754 for K = 0). On December 27 it preferred K = 0
+(0.2746 vs 0.2765 for K = 100), and romaine's range shrank back to $3.16–$3.82. With K = 100 that same run gives
+romaine σ = 16.5% and about $2.78–$4.40. So pooling protects thin items from a σ near zero rather than reshaping the
+others. With K = 400 (December 19):
 
 | Item | Weeks with 2+ prices | σ own | σ used |
 |---|---|---|---|

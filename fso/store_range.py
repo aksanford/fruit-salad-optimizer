@@ -28,7 +28,9 @@ Where the numbers come from (docs/methodology.md has the long version):
    each item's sigma is pulled toward the all-items sigma, in proportion to how little it has to go on:
    sigma = (k * sigma_item + K * sigma_all) / (k + K), with k the item's weeks that show two or more prices.
    K (how many such weeks count as much as the other items' evidence) is chosen by the same holdout test as
-   the window, from SHRINK_K (0 = no pooling).
+   the window, from SHRINK_K. The smallest choice is 100, not 0: the holdout scores items with plenty of data, for
+   which pooling hardly matters, so its pick moves on noise (400 on 2026-12-19, 0 on 2026-12-27) and a pick of 0
+   leaves romaine with next to no spread.
 
 5. This spread is combined with the model's fair-price uncertainty (squares add, see `band`), and checked and
    rescaled against real shelf prices once there are MIN_SHELF_FOR_CALIBRATION of them (`calibrate`).
@@ -49,7 +51,7 @@ SINGLE_CHAIN_SOURCES = ("kroger",)
 TARGET_COVERAGE = 0.8
 Z80 = 1.2816                                   # 90th percentile of the standard normal
 WINDOWS_YEARS = (1, 2, 3, None)                # None = all history
-SHRINK_K = (0, 10, 25, 50, 100, 200, 400, 1000)          # informative weeks worth as much as the all-items spread
+SHRINK_K = (100, 200, 400, 1000)               # informative weeks worth as much as the all-items spread; never 0
 MIN_ROWS = 50                                  # region-weeks needed to fit a commodity on its own
 C_GRID = np.unique(np.round(np.exp(np.linspace(0, np.log(100), 25)), 1))  # stores per independent price, 1..100
 _X = np.linspace(-8, 8, 1601)
@@ -180,11 +182,11 @@ def choose_window(spreads: pd.DataFrame) -> tuple[int | None, int, dict]:
     last year, keep the best. Returns (window_years, shrink_k, report). If the market's spread were stable,
     every window would score about the same."""
     if spreads.empty:
-        return None, 0, {"note": "no AMS ranges yet"}
+        return None, SHRINK_K[0], {"note": "no AMS ranges yet"}
     cutoff = spreads.obs_date.max() - pd.DateOffset(years=1)
     test = spreads[spreads.obs_date > cutoff]
     if spreads.obs_date.min() > cutoff - pd.DateOffset(years=1) or test.empty:
-        return None, 0, {"note": "need 2+ years of AMS ranges for a holdout check"}
+        return None, SHRINK_K[0], {"note": "need 2+ years of AMS ranges for a holdout check"}
     scores = {}
     for y in WINDOWS_YEARS:
         fits = _fits(spreads, y, cutoff)                 # fitted once, reused for every pooling strength
@@ -194,7 +196,7 @@ def choose_window(spreads: pd.DataFrame) -> tuple[int | None, int, dict]:
     (best_w, best_k) = min(scores, key=lambda key: scores[key]["error"])
     plain = lambda v: {kk: vv for kk, vv in v.items() if kk != "error"}
     report = {"holdout_from": str(cutoff.date()), "chosen_window": best_w, "chosen_shrink_k": best_k,
-              **{w: plain(scores[(w, 0)]) for w, k in scores if k == 0},
+              **{w: plain(scores[(w, k)]) for w, k in scores if k == best_k},
               "by_shrink_k": {f"{w} K={k}": round(v["error"], 4) for (w, k), v in scores.items()}}
     return (None if best_w == "all" else int(best_w[:-1])), best_k, report
 
